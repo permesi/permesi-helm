@@ -40,6 +40,18 @@ def require(condition, message):
     print("PASS: " + message, flush=True)
 
 
+def select_packaged_inputs(values, lock, configmaps, release_openbao):
+    """Bind the packaged install to the prepared SQL and exact local image manifests."""
+    if not release_openbao or "chartRevision" in lock:
+        values["quickstart"]["bootstrap"]["schema"] = {
+            "sourceUrl": "", "sha256": "", "revision": lock["appRevision"],
+            "existingConfigMaps": configmaps}
+        for service in ("permesi", "genesis", "web"):
+            image = lock["images"][service]
+            values[service]["image"] = {**image,
+                "pullPolicy": "Never" if image["repository"].startswith("localhost/") else "IfNotPresent"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
@@ -89,6 +101,7 @@ def main():
         qualification["images"].update(openbao=args.openbao_image, postgres=args.postgres_image)
         qualification["previousCore"] = {"revision": args.previous_revision, "image": args.previous_core}
         (args.fixture / "qualification.json").write_text(json.dumps(qualification, indent=2) + "\n")
+    if args.openbao_image or "chartRevision" in lock:
         archive = args.fixture / "application-sql.tar.gz"
         require(run(["git", "-C", str(ROOT), "rev-parse", "HEAD"]) == lock["chartRevision"],
                 "chart checkout matches the qualification record")
@@ -127,14 +140,7 @@ def main():
             package = next(directory.glob("permesi-stack-*.tgz"))
             profile_values = (charts / "permesi-stack/examples/quickstart.yaml").read_text()
             values = yaml.safe_load(profile_values.replace(".permesi-quickstart", "." + namespace))
-            if not release_openbao:
-                values["quickstart"]["bootstrap"]["schema"] = {
-                    "sourceUrl": "", "sha256": "", "revision": lock["appRevision"],
-                    "existingConfigMaps": configmaps}
-                for service in ("permesi", "genesis", "web"):
-                    image = lock["images"][service]
-                    values[service]["image"] = {**image,
-                        "pullPolicy": "Never" if image["repository"].startswith("localhost/") else "IfNotPresent"}
+            select_packaged_inputs(values, lock, configmaps, release_openbao)
             if args.openbao_image:
                 def pinned(reference):
                     repository, digest = reference.split("@")

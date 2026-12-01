@@ -430,7 +430,14 @@ interruption automatically.
 
 ### Sandbox qualification
 
-A sandbox push runs Charts CI. The packaged install verifies both backend replicas,
+Charts CI uses the application commit in `scripts/ci/development-app-revision`
+for sandbox pushes and pull requests. Update this full SHA when a chart requires a
+new application or SQL contract. The commit must be available in `permesi/permesi`.
+CI builds all three OCI images from that clean checkout, checks their manifest
+digests through Kind's container runtime and installs a temporary chart copy with
+those images and the same revision's SQL. Main uses the published release lock.
+
+The packaged install verifies both backend replicas,
 their build commits and the running manifest digests, then repeats installation
 and checks the existing OPAQUE records. Release qualification pins the SQL source
 archive checksum and commit alongside all three application manifests in

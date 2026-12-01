@@ -286,7 +286,11 @@ jobs:
     runs-on: ubuntu-latest
     needs: lint
     if: needs.lint.outputs.real_deps_needed == 'true'
-    timeout-minutes: 45
+    timeout-minutes: 120
+    env:
+      # Validate actual release pins on main. Branches and PR merge refs exercise
+      # the explicitly paired application without publishing or trusting PR artifacts.
+      DEVELOPMENT: ${{ github.ref != 'refs/heads/main' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -301,16 +305,17 @@ jobs:
         id: fixture
         run: |
           python3 -m pip install PyYAML==6.0.3
-          python3 scripts/ci/check-release-fixture.py --github-output "$GITHUB_OUTPUT"
+          args=()
+          if [[ "$DEVELOPMENT" == true ]]; then args+=(--development); fi
+          python3 scripts/ci/check-release-fixture.py "${args[@]}" --github-output "$GITHUB_OUTPUT"
 
-      - name: Checkout app SQL at locked commit (read-only)
+      - name: Checkout the exact application and SQL (read-only)
         uses: actions/checkout@v7
         with:
           repository: permesi/permesi
           ref: ${{ steps.fixture.outputs.app_revision }}
-          path: app
+          path: application
           persist-credentials: false
-          sparse-checkout: db/sql
 
       - name: Setup Helm
         uses: azure/setup-helm@v5
@@ -322,6 +327,25 @@ jobs:
         with:
           toolchain: stable
 
+      - name: Setup Node for the development frontend
+        if: env.DEVELOPMENT == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Setup the development MUSL compiler
+        if: env.DEVELOPMENT == 'true'
+        uses: ./application/.github/actions/ensure-musl-toolchain
+
+      - name: Build revision-bound application images locally
+        if: env.DEVELOPMENT == 'true'
+        env:
+          APP_SHA: ${{ steps.fixture.outputs.app_revision }}
+        run: |
+          rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
+          bash scripts/ci/build-development-archives.sh
+
       - name: Validate quickstart chart contracts
         run: |
           helm plugin install https://github.com/helm-unittest/helm-unittest --version v0.8.2
@@ -331,25 +355,37 @@ jobs:
       - name: Setup Kind
         uses: helm/kind-action@v1
         with:
+          cluster_name: chart-dependencies
           version: v0.27.0
           node_image: kindest/node:v1.32.2
           kubectl_version: v1.32.2
           wait: 300s
 
+      - name: Verify the cluster image identities and prepare the development chart copy
+        if: env.DEVELOPMENT == 'true'
+        env:
+          APP_SHA: ${{ steps.fixture.outputs.app_revision }}
+        run: python3 scripts/ci/load-candidate-archives.py --cluster chart-dependencies --application-only
+
+      - name: Select the fully paired test fixture
+        run: |
+          fixture="$GITHUB_WORKSPACE"
+          if [[ "$DEVELOPMENT" == true ]]; then fixture="$RUNNER_TEMP/fixture"; fi
+          echo "QS_FIXTURE=$fixture" >> "$GITHUB_ENV"
+          echo "QS_APP_SOURCE=$GITHUB_WORKSPACE/application" >> "$GITHUB_ENV"
+
       - name: Run real-dependency quickstart (install + verify + rerun)
         shell: bash
-        env:
-          QS_APP_SOURCE: app
-        run: bash scripts/ci/real-dependencies.sh
+        run: bash "$QS_FIXTURE/scripts/ci/real-dependencies.sh"
 
       - name: Test custom endpoints and bootstrap lifecycle
         run: |
-          python3 scripts/quickstart/tests/real-configuration-regressions.py \
+          python3 "$QS_FIXTURE/scripts/quickstart/tests/real-configuration-regressions.py" \
             --context "$(kubectl config current-context)" --namespace qv-config-ci --release config \
-            --app-source app
+            --app-source "$QS_APP_SOURCE"
 
       - name: Qualify the packaged embedded umbrella
         run: |
           python3 scripts/quickstart/tests/real-packaged-stack.py \
-            --context "$(kubectl config current-context)" --app-source app \
+            --context "$(kubectl config current-context)" --app-source "$QS_APP_SOURCE" --fixture "$QS_FIXTURE" \
             --admission-bin "$RUNNER_TEMP/quickstart-admission/release/quickstart-admission"

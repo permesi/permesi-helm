@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Import the exact OCI manifests and prepare an isolated chart qualification record."""
+import argparse
 import hashlib
 import json
 import os
@@ -7,13 +8,24 @@ from pathlib import Path
 import subprocess
 import tarfile
 
-current, previous = os.environ["APP_SHA"], os.environ["PREVIOUS_SHA"]
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--application-only", action="store_true", help="Import only the current images for Charts CI")
+parser.add_argument("--cluster", default="containment", help="Name of the disposable Kind cluster")
+args = parser.parse_args()
+current = os.environ["APP_SHA"]
+if subprocess.check_output(["git", "-C", "application", "rev-parse", "HEAD"], text=True).strip() != current:
+    raise ValueError("application checkout differs from requested image revision")
+sources = [("application", ("permesi", "genesis", "web"), current)]
+if not args.application_only:
+    sources.append(("previous", ("permesi",), os.environ["PREVIOUS_SHA"]))
 destination = Path(os.environ["RUNNER_TEMP"]) / "fixture"
 prepare = ["python3", "scripts/ci/prepare-application-fixture.py", "--app-source", "application",
            "--destination", str(destination)]
 with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
-    for checkout, services, revision in [("application", ("permesi", "genesis", "web"), current),
-                                         ("previous", ("permesi",), previous)]:
+    nodes = subprocess.check_output(["kind", "get", "nodes", "--name", args.cluster], text=True).split()
+    if not nodes:
+        raise ValueError("no Kind nodes available for image identity checks")
+    for checkout, services, revision in sources:
         for svc in services:
             archive = Path("archives") / f"{checkout}-{svc}.tar"
             with tarfile.open(archive) as source:
@@ -27,10 +39,10 @@ with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
                 body = source.extractfile("blobs/sha256/" + digest.removeprefix("sha256:")).read()
                 if "sha256:" + hashlib.sha256(body).hexdigest() != digest:
                     raise ValueError("manifest checksum mismatch")
-            subprocess.run(["kind", "load", "image-archive", "--name", "containment", str(archive)], check=True)
+            subprocess.run(["kind", "load", "image-archive", "--name", args.cluster, str(archive)], check=True)
             # CRI must resolve the repository@digest used by a Never-pull Pod.
             # OCI archive import can leave only a tagged alias in containerd.
-            for node in subprocess.check_output(["kind", "get", "nodes", "--name", "containment"], text=True).split():
+            for node in nodes:
                 runtime = [os.environ.get("KIND_EXPERIMENTAL_PROVIDER", "docker"), "exec", node]
                 ctr = runtime + ["ctr", "-n", "k8s.io", "images"]
                 pinned = repo + "@" + digest

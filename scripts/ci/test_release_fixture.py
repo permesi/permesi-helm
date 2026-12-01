@@ -2,10 +2,13 @@
 """Prove release pins advance together and invalid sources cannot rewrite fixtures."""
 import hashlib
 import io
+import os
+import runpy
 import json
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import unittest
@@ -84,6 +87,75 @@ class ReleaseFixtureTests(unittest.TestCase):
             self.assertEqual(lock["images"][service]["tag"], self.version)
         for dependency in old["images"].keys() - set(SERVICES):
             self.assertEqual(lock["images"][dependency], old["images"][dependency])
+
+    def test_charts_ci_selects_one_pinned_application_and_always_checks_published_pins(self):
+        self.update()
+        pin = self.root / "scripts/ci/development-app-revision"
+        pin.parent.mkdir(exist_ok=True)
+        output = self.root.parent / "output"
+        command = [sys.executable, ROOT / "scripts/ci/check-release-fixture.py", "--root", self.root,
+                   "--github-output", output]
+        development = "b" * 40
+        for args, value, expected in (([], "malformed", self.revision),
+                                      (["--development"], development, development),
+                                      (["--development"], "sandbox", None),
+                                      (["--development"], development[:7], None)):
+            with self.subTest(args=args, value=value):
+                pin.write_text(value + "\n")
+                result = subprocess.run(command + args, capture_output=True, text=True)
+                if expected is None:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertFalse(output.exists())
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(output.read_text(), f"app_revision={expected}\n")
+                    output.unlink()
+        pin.write_text(development + "\n")
+        lock = self.root / "scripts/quickstart/lock.json"
+        broken = json.loads(lock.read_text())
+        broken["images"]["permesi"]["digest"] = "sha256:" + "0" * 64
+        lock.write_text(json.dumps(broken))
+        result = subprocess.run(command + ["--development"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("release image and test fixture disagree", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_application_import_requires_the_requested_sql_revision_and_a_real_node(self):
+        stage = self.root.parent
+        (stage / "application").symlink_to(self.app)
+        kind = stage / "kind"
+        kind.write_text('#!/bin/sh\ntest "$*" = "get nodes --name pair"\n')
+        kind.chmod(0o700)
+        output = stage / "env"
+        env = dict(os.environ, PATH=str(stage) + ":" + os.environ["PATH"],
+                   GITHUB_ENV=str(output), RUNNER_TEMP=str(stage))
+        command = [sys.executable, ROOT / "scripts/ci/load-candidate-archives.py",
+                   "--application-only", "--cluster", "pair"]
+        for sha, error in (("b" * 40, "application checkout differs from requested image revision"),
+                           (self.revision, "no Kind nodes")):
+            with self.subTest(sha=sha):
+                result = subprocess.run(command, cwd=stage, env={**env, "APP_SHA": sha},
+                                        capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertFalse((stage / "fixture").exists())
+                self.assertFalse(output.exists() and output.read_text())
+
+    def test_packaged_quickstart_mounts_development_sql_and_images_with_release_checks_enabled(self):
+        select = runpy.run_path(str(ROOT / "scripts/quickstart/tests/real-packaged-stack.py"))["select_packaged_inputs"]
+        self.update()
+        lock = validate(self.root)
+        for name in SERVICES:
+            lock["images"][name].update(repository="localhost/permesi-candidate/" + name, tag=self.revision)
+        values = {**{name: {} for name in SERVICES}, "quickstart": {"bootstrap": {}}}
+        select(values, lock, ["candidate-sql"], release_openbao=True)
+        self.assertEqual(values["quickstart"]["bootstrap"], {})
+        lock["chartRevision"] = "a" * 40
+        select(values, lock, ["candidate-sql"], release_openbao=True)
+        self.assertEqual(values["quickstart"]["bootstrap"]["schema"], {
+            "sourceUrl": "", "sha256": "", "revision": self.revision, "existingConfigMaps": ["candidate-sql"]})
+        for name in SERVICES:
+            self.assertEqual(values[name]["image"], {**lock["images"][name], "pullPolicy": "Never"})
 
     def test_revision_digest_and_archive_mismatch_leave_all_files_unchanged(self):
         for overrides in ({"revision": "d" * 40}, {"digests": {"permesi": self.digests["permesi"]}},

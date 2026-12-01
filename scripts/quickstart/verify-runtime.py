@@ -7,6 +7,7 @@ mutates only this quickstart's backend Deployments/pods; requires short leaf TTL
 QS_ADMISSION_BIN (use a musl build when running inside the Alpine hc container).
 """
 from contextlib import closing
+from functools import partial
 import argparse
 import http.client
 import json
@@ -103,6 +104,27 @@ def capture_leaf(forward, tls, hostname, smtp=False):
     with socket.create_connection(("127.0.0.1", forward.port), timeout=5) as sock:
         with tls.wrap_socket(sock, server_hostname=hostname) as stream:
             return stream.getpeercert()
+
+
+def capture_pod_leaf(kube, target, port, tls, hostname, smtp):
+    """Pin each connection to the original pod. Mailpit may briefly close its sockets while reopening."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            with closing(PortForward(kube, target, port)) as owned:
+                return capture_leaf(owned, tls, hostname, smtp)
+        except (ConnectionError, TimeoutError, ssl.SSLEOFError, smtplib.SMTPServerDisconnected):
+            if not smtp or time.monotonic() >= deadline:
+                raise
+            time.sleep(.25)
+
+
+def verify_rotation_pod(service, original, current):
+    """Require the same pod UID and all application and sidecar container restart counts."""
+    def lifetime(pod):
+        statuses = pod['status']['containerStatuses'] + pod['status']['initContainerStatuses']
+        return pod['metadata']['uid'], {s['name']: s['restartCount'] for s in statuses}
+    require(lifetime(original) == lifetime(current), f"{service}: original pod and containers stayed up across leaf rotation")
 
 
 def verify_signup(kube, helper, output, tls, api_port, genesis_port, *, postgres_pod=None):
@@ -312,10 +334,6 @@ def main():
                 recipient = verify_signup(k, qs, output, tls, ports['permesi'], ports['genesis'], postgres_pod=postgres_pod)
                 require(True, 'real OPAQUE signup/finish 201; captured verification requires the registering browser and rejects replay')
                 return recipient
-        def status_snapshot(pod):
-            p = kj('get', 'pod', pod)
-            statuses = p['status'].get('containerStatuses', []) + p['status'].get('initContainerStatuses', [])
-            return p['metadata']['uid'], [(s['name'], s['restartCount']) for s in statuses]
         try:
             for svc, p in selected.items():
                 backend_forwards[svc] = forward('pod/' + p['metadata']['name'])
@@ -366,15 +384,16 @@ def main():
                         if claim_forward:
                             claim_forward.close()
                         run(k + ['delete', 'pod', test_pod, '--wait=false'])
-                # Same pod and owned port-forward for the whole measurement:
-                # load-balancing between two different leaf certs is NOT rotation.
-                read_leaf = {svc: (lambda svc=svc: cert(svc)) for svc in names}
+                # Bind observations to one pod per service. A different replica can
+                # already have a different serial without any listener reloading.
+                rotation_pods = {svc: kj('get', 'pod', pod['metadata']['name']) for svc, pod in selected.items()}
+                read_leaf = {svc: partial(cert, svc) for svc in names}
                 for fixture, port, host in [('mailpit', 1025, qs + '-mailpit'), ('frontend', 7443, 'localhost')]:
                     pod, = pods(qs + '-' + fixture)
-                    owned = forward('pod/' + pod['metadata']['name'], port)
-                    read_leaf[fixture] = lambda f=owned, h=host, smtp=fixture == 'mailpit': capture_leaf(f, tls, h, smtp)
+                    rotation_pods[fixture] = pod
+                    target = 'pod/' + pod['metadata']['name']
+                    read_leaf[fixture] = partial(capture_pod_leaf, k, target, port, tls, host, fixture == 'mailpit')
                 before = {svc: read()['serialNumber'] for svc, read in read_leaf.items()}
-                snapshots = {svc: status_snapshot(p['metadata']['name']) for svc, p in selected.items()}
                 changed = set()
                 deadline = time.monotonic() + a.rotation_timeout
                 while time.monotonic() < deadline and len(changed) != len(read_leaf):
@@ -384,16 +403,10 @@ def main():
                             continue
                         if svc in names:
                             https(svc, '/ready')
-                        try:
-                            current = read()
-                        except (ConnectionError, smtplib.SMTPServerDisconnected):
-                            if svc == 'mailpit':
-                                continue  # Mailpit is reopening its listener with the replacement leaf.
-                            raise
+                        current = read()
                         if current['serialNumber'] != before[svc]:
-                            if svc in names:
-                                require(snapshots[svc] == status_snapshot(selected[svc]['metadata']['name']),
-                                        f"{svc}: protected pod and its containers stayed up across leaf rotation")
+                            original = rotation_pods[svc]
+                            verify_rotation_pod(svc, original, kj('get', 'pod', original['metadata']['name']))
                             require(True, f"{svc}: same pod served a new trusted leaf; expires {current['notAfter']}")
                             changed.add(svc)
                 require(changed == read_leaf.keys(), 'all backend and capture listeners served a new trusted leaf before rotation deadline')

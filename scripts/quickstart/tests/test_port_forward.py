@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 spec = importlib.util.spec_from_file_location('verify_runtime', Path(__file__).resolve().parents[1] / 'verify-runtime.py')
 runtime = importlib.util.module_from_spec(spec)
@@ -15,6 +16,35 @@ spec.loader.exec_module(runtime)
 class PortForwardTests(unittest.TestCase):
     def child(self, source):
         return [sys.executable, '-u', '-c', source]
+
+    def test_mailpit_opens_a_fresh_forward_after_transient_disconnect(self):
+        target = 'pod/capture-123'
+        with patch.object(runtime, 'PortForward', autospec=True) as forward, \
+             patch.object(runtime, 'capture_leaf', side_effect=[runtime.ssl.SSLEOFError(), {'serialNumber': '02'}]), \
+             patch.object(runtime.time, 'sleep'):
+            self.assertEqual(runtime.capture_pod_leaf(['kubectl'], target, 1025, object(), 'mailpit', True),
+                             {'serialNumber': '02'})
+            self.assertEqual(forward.call_count, 2)
+            self.assertTrue(all(call.args[:3] == (['kubectl'], target, 1025) for call in forward.call_args_list))
+            self.assertEqual(forward.return_value.close.call_count, 2)
+
+    def test_mailpit_rejects_certificate_errors_without_retry(self):
+        with patch.object(runtime, 'PortForward', autospec=True) as forward, \
+             patch.object(runtime, 'capture_leaf', side_effect=runtime.ssl.SSLCertVerificationError()):
+            with self.assertRaises(runtime.ssl.SSLCertVerificationError):
+                runtime.capture_pod_leaf(['kubectl'], 'pod/capture-123', 1025, object(), 'mailpit', True)
+            self.assertEqual(forward.call_count, 1)
+
+    def test_rotation_requires_original_pod_listener_and_agent_lifetimes(self):
+        def pod(uid, listener, agent):
+            return {'metadata': {'uid': uid}, 'status': {
+                'containerStatuses': [{'name': 'mailpit', 'restartCount': listener}],
+                'initContainerStatuses': [{'name': 'renew-leaf', 'restartCount': agent}]}}
+        old = pod('original', 0, 0)
+        runtime.verify_rotation_pod('mailpit', old, old)
+        for new in [pod('replacement', 0, 0), pod('original', 1, 0), pod('original', 0, 1)]:
+            with self.subTest(new=new), self.assertRaises(RuntimeError):
+                runtime.verify_rotation_pod('mailpit', old, new)
 
     def test_split_announcement_returns_actual_child_listener(self):
         child = self.child("import socket,sys,time; s=socket.socket(); s.bind(('127.0.0.1',0)); s.listen(); "

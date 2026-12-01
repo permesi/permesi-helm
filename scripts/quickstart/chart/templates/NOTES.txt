@@ -1,5 +1,8 @@
 permesi-quickstart: DISPOSABLE DEVELOPMENT DEPENDENCIES. NOT FOR PRODUCTION.
 
+{{- if .Values.capture.enabled }}
+- HTTPS and SMTP capture fixtures require Kubernetes 1.29 or later for their certificate-renewing native sidecars.
+{{- end }}
 - OpenBao runs in dev mode (in-memory, auto-unsealed, HTTP on ClusterIP):
   {{ include "quickstart.openbaoAddr" . }}
   Recreating the OpenBao pod loses all keys, PKI issuers and the OPAQUE seed.

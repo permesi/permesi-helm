@@ -6,7 +6,17 @@ templates:
   - capture.yaml
 set:
   acknowledgeDevelopment: true
+capabilities:
+  majorVersion: 1
+  minorVersion: 29
 tests:
+  - it: rejects capture on clusters without native sidecars
+    capabilities:
+      majorVersion: 1
+      minorVersion: 28
+    asserts:
+      - failedTemplate:
+          errorPattern: "capture requires Kubernetes >= 1.29"
   - it: omits all capture and edge authority on the isolated Genesis helper
     set:
       capture.enabled: false

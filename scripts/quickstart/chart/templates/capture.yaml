@@ -1,4 +1,7 @@
 {{- if .Values.capture.enabled }}
+{{- if not (semverCompare ">=1.29.0-0" .Capabilities.KubeVersion.Version) }}
+{{- fail "permesi-quickstart: capture requires Kubernetes >= 1.29 (native sidecars)" }}
+{{- end }}
 {{- $root := . }}
 {{- $name := include "quickstart.fullname" . }}
 {{- $release := .Values.capture.permesiRelease | default (trimSuffix "-quickstart" .Release.Name) }}

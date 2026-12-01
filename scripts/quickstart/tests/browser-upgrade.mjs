@@ -7,7 +7,6 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 
 const origin = process.env.QS_BROWSER_ORIGIN;
-const passwordOnly = process.env.QS_BROWSER_PASSWORD_ONLY === 'true';
 const password = 'qualification-disposable-password-1';
 const email = `browser-${randomBytes(8).toString('hex')}@example.test`;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -169,7 +168,7 @@ async function main() {
   await wait(`document.body.innerText.includes('Passkey created.')`, 'stored browser passkey');
   const baseline = await call('WebAuthn.getCredentials', { authenticatorId });
   if (baseline.credentials.length !== 1) throw new Error('baseline passkey was not registered');
-  if (!passwordOnly && !baseline.credentials[0].isResidentCredential)
+  if (!baseline.credentials[0].isResidentCredential)
     throw new Error('candidate registered a nonresident credential; discoverable passkey upgrade qualification is blocked');
   const credentialId = baseline.credentials[0].credentialId;
   const cookies = await call('Network.getCookies', { urls: [origin] });
@@ -182,7 +181,6 @@ async function main() {
   await passwordLogin();
   await finishChallenge();
   event('password-upgrade-passed');
-  if (passwordOnly) return;
   await call('Network.clearBrowserCookies');
   await navigate('/login');
   await wait(`Boolean(document.querySelector('#email'))`, 'upgraded passkey login form');

@@ -7,6 +7,7 @@ test CA in its disposable container, with no host trust or cookie-policy changes
 Mailbox links and private material stay in memory or private temporary files.
 """
 import argparse
+from contextlib import closing
 import importlib.util
 import json
 import os
@@ -16,6 +17,7 @@ import selectors
 import shutil
 import subprocess
 import tempfile
+import time
 import uuid
 
 import yaml
@@ -42,6 +44,24 @@ def require(ok, message):
     print("PASS: " + message, flush=True)
 
 
+def wait_for_authority(kube, pod_names, ca, revision):
+    """Allow the exact core replicas to load the operator-published admission signer."""
+    for name in pod_names:
+        with closing(runtime.PortForward(kube, "pod/" + name)) as forward:
+            url = f"https://api.localhost:{forward.port}/health"
+            deadline = time.monotonic() + 60
+            while time.monotonic() < deadline:
+                health = json.loads(run(["curl", "--noproxy", "*", "--cacert", str(ca),
+                                         "--resolve", f"api.localhost:{forward.port}:127.0.0.1",
+                                         "-fsS", "--max-time", "4", url]))
+                if health["status"] == "ok" and health["commit"] == revision:
+                    break
+                time.sleep(1)
+            else:
+                raise RuntimeError("Candidate replica did not observe the published admission authority")
+    print("PASS: candidate core replicas have observed the published admission authority", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", required=True)
@@ -49,8 +69,6 @@ def main():
     parser.add_argument("--app-source", type=Path, required=True)
     parser.add_argument("--fixture", type=Path, required=True)
     parser.add_argument("--browser-image", default="localhost/permesi-scenario-browser:1")
-    parser.add_argument("--password-only", action="store_true",
-                        help="Qualify password/MFA and record preservation; does not qualify passkey login")
     args = parser.parse_args()
     require(args.namespace.startswith("qv-browser-"), "browser namespace is explicitly disposable")
     k = ["kubectl", "--context", args.context, "-n", args.namespace]
@@ -83,7 +101,7 @@ def main():
 
     def deployed_pods():
         pods = json.loads(run(k + ["get", "pods", "-o", "json"]))["items"]
-        observed = {service: set() for service in ("permesi", "genesis", "web")}
+        observed = {service: {} for service in ("permesi", "genesis", "web")}
         for pod in pods:
             if pod["metadata"].get("deletionTimestamp"):
                 continue
@@ -96,7 +114,7 @@ def main():
                 status = next(s for s in pod["status"]["containerStatuses"] if s["name"] == service)
                 require(container["image"] == wanted and identity["digest"] in status["imageID"] and status["ready"],
                         service + ": running image ID matches selected manifest")
-                observed[service].add(pod["metadata"]["uid"])
+                observed[service][pod["metadata"]["uid"]] = pod["metadata"]["name"]
         require(all(len(pods) == 2 for pods in observed.values()), "two active replicas use each candidate image")
         return observed
 
@@ -139,6 +157,9 @@ def main():
             run(root + ["kv", "put", "-mount=secret/permesi", "-cas=0", "admission-authority", "-"],
                 input=json.dumps(authority))
             (public / "root.pem").write_text(run(root + ["read", "-field=certificate", "pki-root/cert/ca"]) + "\n")
+            # /ready is intentionally independent of admission. Wait for both
+            # core replicas to observe the operator-published signing authority.
+            wait_for_authority(k, initial_pods["permesi"].values(), public / "root.pem", revision)
             browser_forwards()
             run(["curl", "--noproxy", "*", "--retry", "10", "--retry-connrefused", "--retry-delay", "1",
                  "--cacert", str(public / "root.pem"), "-fsS", origin + "/config.js"])
@@ -149,7 +170,6 @@ def main():
                        'exec node /qualification/browser-upgrade.mjs']
             browser = subprocess.Popen(["podman", "run", "--rm", "-i", "--name", browser_name,
                 "--network", "host", "--entrypoint", "sh", "-e", "QS_BROWSER_ORIGIN=" + origin,
-                "-e", "QS_BROWSER_PASSWORD_ONLY=" + str(args.password_only).lower(),
                 "-v", f"{public}:/qualification:ro", args.browser_image, "-ec", "\n".join(command)],
                 text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
 
@@ -159,6 +179,10 @@ def main():
                     require(bool(selector.select(180)), "browser stage completed within its deadline")
                 line = browser.stdout.readline()
                 if not line:
+                    diagnostic = browser.stderr.read()
+                    match = re.search(r"browser timed out waiting for ([A-Za-z0-9 '\-]{1,65}):", diagnostic)
+                    if match:
+                        raise RuntimeError("Browser timed out at the fixture step: " + match.group(1))
                     raise RuntimeError("Browser exited before the expected stage; private output withheld")
                 return json.loads(line)
 
@@ -190,19 +214,17 @@ def main():
             for deployment in workloads:
                 run(k + ["rollout", "status", deployment, "--timeout=180s"])
             replacement = deployed_pods()
-            require(all(replacement[service].isdisjoint(pods) for service, pods in initial_pods.items()),
+            require(all(replacement[service].keys().isdisjoint(pods) for service, pods in initial_pods.items()),
                     "every application replica was replaced with the qualified candidate")
             require(sql(record_query) == before, "Helm upgrade and restart preserve OPAQUE and passkey records byte-for-byte")
+            wait_for_authority(k, replacement["permesi"].values(), public / "root.pem", revision)
             browser_forwards()
             run(["curl", "--noproxy", "*", "--retry", "10", "--retry-all-errors", "--retry-delay", "1",
                  "--cacert", str(public / "root.pem"), "-fsS", origin + "/login"])
             browser.stdin.write('{"upgraded":true}\n')
             browser.stdin.flush()
             require(message().get("event") == "password-upgrade-passed", "existing OPAQUE account signs in with MFA after image upgrade")
-            if args.password_only:
-                print("INFO: limited qualification: passkey authentication was not tested", flush=True)
-            else:
-                require(message().get("event") == "passkey-upgrade-passed", "existing browser passkey authenticates after image upgrade")
+            require(message().get("event") == "passkey-upgrade-passed", "existing browser passkey authenticates after the restart")
             require(browser.wait(timeout=15) == 0, "browser upgrade qualification exits successfully")
     finally:
         run(["podman", "rm", "-f", "--ignore", browser_name])

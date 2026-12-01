@@ -1,15 +1,32 @@
 #!/bin/sh
-# Each fixture has its own audience-bound login, exact PKI name and RAM-only key.
+# Render the exact fixture identity into a single atomically replaced RAM file.
+# Agent owns the projected JWT. Listeners can only read their current bundle.
 set -eu
 umask 077
-export BAO_TOKEN
-BAO_TOKEN=$(bao write -field=token auth/kubernetes/login role="$FIXTURE_ROLE" jwt=@/identity/token)
-bundle=/tls/issued.pem
-trap 'rm -f "$bundle"' EXIT
-bao write -field=certificate "pki-int/issue/$FIXTURE_ROLE" common_name="$FIXTURE_HOST" \
-  format=pem_bundle ttl="$FIXTURE_TTL" > "$bundle"
-awk '/^-----BEGIN .*PRIVATE KEY-----/{key=1} key; /^-----END .*PRIVATE KEY-----/{key=0}' "$bundle" > /tls/key.pem
-awk '/^-----BEGIN CERTIFICATE-----/{cert=1} cert; /^-----END CERTIFICATE-----/{cert=0}' "$bundle" > /tls/chain.pem
-test -s /tls/key.pem && test -s /tls/chain.pem
-wget -q -O /tls/ca.pem "$BAO_ADDR/v1/pki-root/ca/pem"
-grep -q '^-----BEGIN CERTIFICATE-----' /tls/ca.pem
+wget -q -O /tls/ca.new "$BAO_ADDR/v1/pki-root/ca/pem"
+grep -q '^-----BEGIN CERTIFICATE-----' /tls/ca.new
+mv /tls/ca.new /tls/ca.pem
+cat > /tmp/leaf.tpl <<TEMPLATE
+{{- with pkiCert "pki-int/issue/$FIXTURE_ROLE" "common_name=$FIXTURE_HOST" "ttl=$FIXTURE_TTL" }}
+{{ .Data.Cert }}
+{{ with secret "pki-int/cert/ca_chain" }}{{ .Data.certificate }}{{ end }}
+{{ .Data.Key }}
+{{- end }}
+TEMPLATE
+cat > /tmp/agent.hcl <<CONFIG
+vault { address = "$BAO_ADDR" }
+auto_auth {
+  method "kubernetes" {
+    config = { role = "$FIXTURE_ROLE", token_path = "/identity/token", audience = "$FIXTURE_AUDIENCE" }
+  }
+}
+template {
+  source = "/tmp/leaf.tpl"
+  destination = "/tls/bundle.pem"
+  perms = "0600"
+  error_on_missing_key = true
+  backup = false
+}
+template_config { lease_renewal_threshold = 0.6 }
+CONFIG
+exec bao agent -config=/tmp/agent.hcl

@@ -26,7 +26,7 @@ CLEANUP=false
 TIMEOUT=900
 QS_VALUES=()
 DEPS_ONLY=false
-PKI_TTL=24h
+PKI_TTL=""
 VALUES_TMP=""
 
 usage() {
@@ -48,7 +48,7 @@ Usage: bash scripts/quickstart/install.sh --acknowledge-development \
   --quickstart-values <file> Extra values for the dependency chart (repeatable).
   --timeout <seconds>        Per-stage wait (default: 900).
   --deps-only                Bootstrap dependencies without application charts.
-  --pki-ttl <duration>        Backend leaf TTL (default: 24h; CI rotation: 2m).
+  --pki-ttl <duration>        Backend and capture leaf TTL (default: 24h; CI rotation: 2m).
   --cleanup                  On exit, remove only what this invocation created.
 EOF
 }
@@ -177,6 +177,9 @@ QS_ARGS=(--set-string "postgresql.image.tag=$(lock postgresql tag)"
          --set-string "postgresql.image.digest=$(lock postgresql digest)"
          --set-string "openbao.image.tag=$(lock openbao tag)"
          --set-string "openbao.image.digest=$(lock openbao digest)")
+if [[ -n "${PKI_TTL}" ]]; then
+  QS_ARGS+=(--set-string "bootstrap.pki.ttl=${PKI_TTL}")
+fi
 if [[ -n "${APP_SOURCE}" ]]; then
   sql_dir="${APP_SOURCE%/}/db/sql"
   [[ -f "${sql_dir}/00_init.sql" ]] || die "${sql_dir}/00_init.sql not found"
@@ -295,7 +298,7 @@ openbao:
       role: "${svc}-runtime"
       commonName: "${app_name}.${NAMESPACE}.svc.cluster.local"
       dnsNames: ["${app_name}", "${app_name}.${NAMESPACE}", "${app_name}.${NAMESPACE}.svc", "${app_name}.${NAMESPACE}.svc.cluster.local", "$(if [[ "$svc" == permesi ]]; then echo api.localhost; else echo genesis.localhost; fi)"]
-      ttl: "${PKI_TTL}"
+      ttl: "${PKI_TTL:-24h}"
 EOF
     if [[ "$svc" == genesis ]]; then
       cat >> "${VALUES_TMP}/${svc}.yaml" <<'EOF'

@@ -21,7 +21,7 @@ tests:
         documentIndex: 5
       - equal:
           path: spec.template.spec.containers[0].args
-          value: ["--quiet", "--listen", "127.0.0.1:8025", "--smtp", "0.0.0.0:1025", "--smtp-tls-cert", "/tls/chain.pem", "--smtp-tls-key", "/tls/key.pem", "--smtp-require-starttls", "--database", "/tmp/mailpit.db"]
+          value: ["--quiet", "--listen", "127.0.0.1:8025", "--smtp", "0.0.0.0:1025", "--smtp-tls-cert", "/tls/bundle.pem", "--smtp-tls-key", "/tls/bundle.pem", "--smtp-require-starttls", "--database", "/tmp/mailpit.db"]
         documentIndex: 6
       - equal:
           path: spec.ingress[0].from[0].podSelector.matchLabels
@@ -47,3 +47,24 @@ tests:
           path: spec.template.spec.initContainers[0].env
           content: {name: FIXTURE_ROLE, value: capture-frontend}
         documentIndex: 9
+  - it: keeps renewing each fixture leaf with the JWT confined to its own Agent
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].restartPolicy
+          value: Always
+        documentIndex: 6
+      - equal:
+          path: spec.template.spec.initContainers[0].restartPolicy
+          value: Always
+        documentIndex: 9
+      - equal:
+          path: spec.template.spec.containers[0].command
+          value: ["/bin/sh", "/scripts/capture-mailpit.sh"]
+        documentIndex: 6
+      - equal:
+          path: spec.template.spec.containers[0].volumeMounts
+          value:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+        documentIndex: 6

@@ -178,7 +178,8 @@ def main():
             # installation carries them; the plain reinstall below restores the chart default
             # before the trials that pause an Agent or OpenBao for longer than two minutes of
             # validity would tolerate.
-            short_leaves = ["--set-string", "permesi.openbao.agent.pki.ttl=2m",
+            short_leaves = ["--set-string", "quickstart.bootstrap.pki.ttl=2m",
+                            "--set-string", "permesi.openbao.agent.pki.ttl=2m",
                             "--set-string", "genesis.openbao.agent.pki.ttl=2m"] if args.exercise_lifecycle else []
             run(install + short_leaves)
             if args.openbao_image:

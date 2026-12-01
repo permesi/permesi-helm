@@ -15,6 +15,7 @@ from pathlib import Path
 import re
 import runpy
 import selectors
+import smtplib
 import socket
 import ssl
 import subprocess
@@ -87,6 +88,21 @@ class PortForward:
                 self.process.kill()
                 self.process.wait(timeout=5)
         self.process.stdout.close()
+
+
+def capture_leaf(forward, tls, hostname, smtp=False):
+    """Read the peer certificate from a new verified HTTPS or SMTP STARTTLS handshake."""
+    forward.check()
+    if smtp:
+        with closing(smtplib.SMTP("127.0.0.1", forward.port, timeout=5)) as relay:
+            relay.ehlo()
+            if not relay.has_extn("starttls") or relay.docmd("STARTTLS")[0] != 220:
+                raise RuntimeError("capture relay did not agree to STARTTLS")
+            with tls.wrap_socket(relay.sock, server_hostname=hostname) as stream:
+                return stream.getpeercert()
+    with socket.create_connection(("127.0.0.1", forward.port), timeout=5) as sock:
+        with tls.wrap_socket(sock, server_hostname=hostname) as stream:
+            return stream.getpeercert()
 
 
 def verify_signup(kube, helper, output, tls, api_port, genesis_port, *, postgres_pod=None):
@@ -293,8 +309,9 @@ def main():
             if expect_rejected:
                 require('wrong issuer/audience token rejected' in output, 'wrong admission profile rejected')
             else:
-                verify_signup(k, qs, output, tls, ports['permesi'], ports['genesis'], postgres_pod=postgres_pod)
+                recipient = verify_signup(k, qs, output, tls, ports['permesi'], ports['genesis'], postgres_pod=postgres_pod)
                 require(True, 'real OPAQUE signup/finish 201; captured verification requires the registering browser and rejects replay')
+                return recipient
         def status_snapshot(pod):
             p = kj('get', 'pod', pod)
             statuses = p['status'].get('containerStatuses', []) + p['status'].get('initContainerStatuses', [])
@@ -322,7 +339,7 @@ def main():
             require(config == dict(api_base_url=MAIL['ORIGIN'], token_base_url='https://genesis.localhost:9443',
                                    client_id='00000000-0000-0000-0000-000000000000', opaque_server_id='api.localhost'),
                     'web /config.js contains intended browser URLs, client UUID and OPAQUE ID')
-            admission()
+            recipient = admission()
 
             if a.exercise_lifecycle:
                 # Correctly signed Genesis tokens with wrong claims must fail
@@ -351,22 +368,38 @@ def main():
                         run(k + ['delete', 'pod', test_pod, '--wait=false'])
                 # Same pod and owned port-forward for the whole measurement:
                 # load-balancing between two different leaf certs is NOT rotation.
-                before = {svc: cert(svc)['serialNumber'] for svc in names}
+                read_leaf = {svc: (lambda svc=svc: cert(svc)) for svc in names}
+                for fixture, port, host in [('mailpit', 1025, qs + '-mailpit'), ('frontend', 7443, 'localhost')]:
+                    pod, = pods(qs + '-' + fixture)
+                    owned = forward('pod/' + pod['metadata']['name'], port)
+                    read_leaf[fixture] = lambda f=owned, h=host, smtp=fixture == 'mailpit': capture_leaf(f, tls, h, smtp)
+                before = {svc: read()['serialNumber'] for svc, read in read_leaf.items()}
                 snapshots = {svc: status_snapshot(p['metadata']['name']) for svc, p in selected.items()}
                 changed = set()
                 deadline = time.monotonic() + a.rotation_timeout
-                while time.monotonic() < deadline and len(changed) != len(names):
+                while time.monotonic() < deadline and len(changed) != len(read_leaf):
                     time.sleep(10)
-                    for svc in names:
+                    for svc, read in read_leaf.items():
                         if svc in changed:
                             continue
-                        https(svc, '/ready')
-                        current = cert(svc)
+                        if svc in names:
+                            https(svc, '/ready')
+                        try:
+                            current = read()
+                        except (ConnectionError, smtplib.SMTPServerDisconnected):
+                            if svc == 'mailpit':
+                                continue  # Mailpit is reopening its listener with the replacement leaf.
+                            raise
                         if current['serialNumber'] != before[svc]:
-                            require(snapshots[svc] == status_snapshot(selected[svc]['metadata']['name']),
-                                    f"{svc}: served certificate rotated {before[svc]} -> {current['serialNumber']} without pod/container restart; expires {current['notAfter']}")
+                            if svc in names:
+                                require(snapshots[svc] == status_snapshot(selected[svc]['metadata']['name']),
+                                        f"{svc}: protected pod and its containers stayed up across leaf rotation")
+                            require(True, f"{svc}: same pod served a new trusted leaf; expires {current['notAfter']}")
                             changed.add(svc)
-                require(len(changed) == len(names), 'both backends hot-reloaded a new trusted leaf before rotation deadline')
+                require(changed == read_leaf.keys(), 'all backend and capture listeners served a new trusted leaf before rotation deadline')
+                with closing(PortForward(k, 'deploy/' + qs + '-mailpit', 8025)) as inbox:
+                    MAIL['captured_link'](inbox.port, recipient, timeout=10)
+                require(True, 'the original captured message survived SMTP listener renewal')
                 for svc, p in selected.items():
                     pod = p['metadata']['name']
                     baseline = kj('get', 'pod', pod)['status']['initContainerStatuses']

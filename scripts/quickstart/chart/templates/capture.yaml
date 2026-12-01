@@ -21,6 +21,8 @@ metadata:
 data:
   capture-tls.sh: |
     {{- .Files.Get "files/capture-tls.sh" | nindent 4 }}
+  capture-mailpit.sh: |
+    {{- .Files.Get "files/capture-mailpit.sh" | nindent 4 }}
   capture-public-ca.sh: |
     {{- .Files.Get "files/capture-public-ca.sh" | nindent 4 }}
   nginx.conf: |
@@ -99,7 +101,7 @@ spec:
         {{- include "quickstart.selectorLabels" $root | nindent 8 }}
         app.kubernetes.io/component: {{ $component }}
       annotations:
-        checksum/capture: {{ printf "%s%s%s%s%s" ($root.Files.Get "files/capture-tls.sh") ($root.Files.Get "files/capture-public-ca.sh") ($root.Files.Get "files/capture-frontend.conf") $web $api | sha256sum }}
+        checksum/capture: {{ printf "%s%s%s%s%s%s" ($root.Files.Get "files/capture-tls.sh") ($root.Files.Get "files/capture-mailpit.sh") ($root.Files.Get "files/capture-public-ca.sh") ($root.Files.Get "files/capture-frontend.conf") $web $api | sha256sum }}
     spec:
       serviceAccountName: {{ $workload }}
       automountServiceAccountToken: false
@@ -110,7 +112,12 @@ spec:
         fsGroup: 101
         seccompProfile: {type: RuntimeDefault}
       initContainers:
-        - name: issue-leaf
+        - name: renew-leaf
+          restartPolicy: Always
+          startupProbe:
+            exec: {command: ["/bin/sh", "-ec", "test -s /tls/bundle.pem && test -s /tls/ca.pem"]}
+            periodSeconds: 2
+            failureThreshold: 90
           image: {{ include "quickstart.image" $root.Values.openbao.image | quote }}
           imagePullPolicy: {{ $root.Values.openbao.image.pullPolicy }}
           command: ["/bin/sh", "/scripts/capture-tls.sh"]
@@ -119,11 +126,13 @@ spec:
             - {name: BAO_ADDR, value: {{ $bao | quote }}}
             - {name: FIXTURE_ROLE, value: {{ printf "capture-%s" $component | quote }}}
             - {name: FIXTURE_HOST, value: {{ ternary $workload "localhost" $smtp | quote }}}
+            - {name: FIXTURE_AUDIENCE, value: {{ $root.Values.bootstrap.kubernetesRoles.audience | quote }}}
             - {name: FIXTURE_TTL, value: {{ $root.Values.bootstrap.pki.ttl | quote }}}
           volumeMounts:
             - {name: scripts, mountPath: /scripts, readOnly: true}
             - {name: identity, mountPath: /identity, readOnly: true}
             - {name: tls, mountPath: /tls}
+            - {name: agent-work, mountPath: /tmp}
         {{- if not $smtp }}
         - name: publish-public-ca
           image: {{ include "quickstart.image" $image | quote }}
@@ -145,7 +154,8 @@ spec:
           imagePullPolicy: {{ $image.pullPolicy }}
           securityContext: {{- include "quickstart.containerSecurityContext" $root | nindent 12 }}
           {{- if $smtp }}
-          args: ["--quiet", "--listen", "127.0.0.1:8025", "--smtp", "0.0.0.0:1025", "--smtp-tls-cert", "/tls/chain.pem", "--smtp-tls-key", "/tls/key.pem", "--smtp-require-starttls", "--database", "/tmp/mailpit.db"]
+          command: ["/bin/sh", "/scripts/capture-mailpit.sh"]
+          args: ["--quiet", "--listen", "127.0.0.1:8025", "--smtp", "0.0.0.0:1025", "--smtp-tls-cert", "/tls/bundle.pem", "--smtp-tls-key", "/tls/bundle.pem", "--smtp-require-starttls", "--database", "/tmp/mailpit.db"]
           readinessProbe:
             exec: {command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8025/readyz"]}
           {{- else }}
@@ -165,9 +175,7 @@ spec:
           volumeMounts:
             - {name: tls, mountPath: /tls, readOnly: true}
             - {name: tmp, mountPath: /tmp}
-            {{- if not $smtp }}
             - {name: scripts, mountPath: /scripts, readOnly: true}
-            {{- end }}
       volumes:
         - name: scripts
           configMap: {name: {{ $name }}-capture}
@@ -175,6 +183,8 @@ spec:
           emptyDir: {medium: Memory, sizeLimit: 1Mi}
         - name: tmp
           emptyDir: {sizeLimit: 64Mi}
+        - name: agent-work
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
         - name: identity
           projected:
             sources:

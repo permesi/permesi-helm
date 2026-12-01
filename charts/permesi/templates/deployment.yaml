@@ -147,7 +147,7 @@ spec:
               {{- else }}
               value: {{ .Values.database.dsn.value | quote }}
               {{- end }}
-            # Always set, so a ConfigMap or Secret in extraEnvFrom cannot turn it on.
+            # Database transport opt-outs require an explicit chart value.
             - name: PERMESI_DB_ALLOW_UNVERIFIED_TLS
               # A value missing from an upgrade with --reuse-values renders as false, not empty.
               value: {{ .Values.database.allowUnverifiedTls | default false | quote }}
@@ -258,10 +258,6 @@ spec:
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- with .Values.extraEnvFrom }}
-          envFrom:
-            {{- toYaml . | nindent 12 }}
-          {{- end }}
           {{- if or $mountTls $agentEnabled $nativeEnabled .Values.smtp.ca.existingConfigMap .Values.extraVolumeMounts }}
           volumeMounts:
             {{- if $mountTls }}

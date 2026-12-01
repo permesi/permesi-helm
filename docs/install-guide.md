@@ -162,7 +162,13 @@ The quickstart uses test client `00000000-0000-0000-0000-000000000000`,
 OPAQUE server ID `api.localhost`, allowed dev domain `example.test`, and a private capture-only SMTP relay. The verifier checks the captured signup message, its browser binding, and single-use redemption. `verify.sh --exercise-lifecycle` mutates only this dev
 installation: wrong-claim negatives, leaf rotation, Agent restart, application DB
 lease revocation/recovery, backend replacement and scaling. Use a short PKI TTL
-at install for that run. The corrected verifier tracks each exact issued
+at install for that run. Each capture fixture uses its own OpenBao Agent to renew
+its server certificate. The frontend reads the current certificate at each TLS
+handshake. Mailpit reopens its STARTTLS listener with the new certificate and
+keeps its capture database in the pod. The lifecycle verifier checks replacement
+leaves by connecting to the same pods over HTTPS and SMTP STARTTLS.
+
+The verifier tracks each exact issued
 username/lease, requires synchronous revocation and disappearance of that role,
 and owns dynamically allocated loopback forwards rather than probing fixed ports.
 
@@ -1138,9 +1144,9 @@ projection; Kubernetes controls the actual issued lifetime.
 
 The chart emits `<PREFIX>_OPENBAO_AUTH_METHOD` and
 `<PREFIX>_OPENBAO_KUBERNETES_{AUTH_MOUNT,ROLE,TOKEN_PATH}` (`PERMESI` or `GENESIS`).
-Known conflicting `extraEnv` entries are rejected. Generic `extraEnvFrom` remains
-supported but opaque: remove legacy AppRole credential variables from imported
-Secrets/ConfigMaps before native mode; the application fails closed on conflicts.
+Known conflicting `extraEnv` entries are rejected. Permesi accepts individual `extraEnv[].valueFrom` references.
+Genesis also supports `extraEnvFrom`; remove AppRole credential variables from
+any imported Genesis ConfigMap or Secret before enabling native mode.
 No TokenReview permission belongs on the application SA.
 
 Authentication reads the JWT and POSTs `{role,jwt}` to

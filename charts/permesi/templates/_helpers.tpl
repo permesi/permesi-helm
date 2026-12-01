@@ -139,6 +139,37 @@ false
 {{- if or (empty .Values.image.digest) (and .Values.openbao.agent.enabled (or (empty .Values.openbao.agent.image.digest) (not (hasSuffix "/openbao" .Values.openbao.agent.image.repository)))) -}}
 {{- fail "OpenBao workloads require pinned application and OpenBao Agent images" -}}
 {{- end -}}
+{{- if .Values.extraEnvFrom -}}
+{{- fail "permesi: use individual extraEnv entries with valueFrom to keep chart-managed settings explicit" -}}
+{{- end -}}
+{{- if .Values.smtp.ca.existingConfigMap -}}
+{{- $caDir := "/var/run/permesi/smtp-ca" -}}
+{{- $dirs := list -}}
+{{- if or (not .Values.config.socketPath) (include "permesi.tlsSecretName" .) -}}
+{{- $dirs = append $dirs (include "permesi.agentTlsDir" .) -}}
+{{- end -}}
+{{- if .Values.config.socketPath -}}
+{{- $dirs = append $dirs (include "permesi.pathDir" .Values.config.socketPath) -}}
+{{- end -}}
+{{- if .Values.openbao.agent.enabled -}}
+{{- $dirs = append $dirs (include "permesi.agentSocketDir" .) -}}
+{{- else if eq .Values.openbao.authMethod "kubernetes" -}}
+{{- $dirs = append $dirs (include "permesi.pathDir" .Values.openbao.kubernetes.tokenPath) -}}
+{{- end -}}
+{{- range .Values.extraVolumeMounts -}}
+{{- $dirs = append $dirs .mountPath -}}
+{{- end -}}
+{{- range $dirs -}}
+{{- if eq (include "permesi.dirsOverlap" (list $caDir (clean .))) "true" -}}
+{{- fail "permesi: relay CA mount must not overlap other application paths" -}}
+{{- end -}}
+{{- end -}}
+{{- range concat .Values.extraVolumes .Values.extraVolumeMounts -}}
+{{- if eq .name "smtp-ca" -}}
+{{- fail "permesi: relay CA mount reserves the smtp-ca volume name" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- range $e := .Values.extraEnv -}}
 {{- if has $e.name (list "PERMESI_SMTP_HOST" "PERMESI_SMTP_PORT" "PERMESI_SMTP_FROM" "PERMESI_SMTP_TLS" "PERMESI_SMTP_CREDENTIAL_SOURCE" "PERMESI_SMTP_CA_PEM_FILE" "PERMESI_SMTP_ALLOW_LOCAL_PLAINTEXT" "PERMESI_SMTP_USERNAME" "PERMESI_SMTP_PASSWORD" "PERMESI_EMAIL_DELIVERY" "PERMESI_EMAIL_OUTBOX_MAX_ATTEMPTS") -}}
 {{- fail "permesi: configure the relay in smtp values and keep relay credentials in OpenBao" -}}

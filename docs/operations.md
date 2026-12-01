@@ -156,9 +156,9 @@ Native mode projects its audience-scoped JWT only into the app, grants no RBAC,
 and does not render TLS/PKI files. OpenBao's reviewer, never the app SA, needs
 TokenReview.
 
-Remove known AppRole/wrapped-token/ESO credential inputs before cutover. Generic
-`extraEnvFrom` imports remain supported and opaque to Helm; operators must remove
-AppRole credential variables from their contents. The application rejects
+Remove known AppRole/wrapped-token/ESO credential inputs before cutover. Permesi requires named `extraEnv` entries, including for Secret or ConfigMap
+references. Genesis supports `extraEnvFrom`; remove AppRole credential variables
+from any Genesis imports before cutover. The application rejects
 native-mode credential conflicts rather than falling back.
 
 Reauthentication is restart-based, not a shared hot-swapped token session.

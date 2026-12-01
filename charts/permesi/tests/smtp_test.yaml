@@ -45,3 +45,26 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: keep relay credentials in OpenBao
+  - it: rejects an uninspectable environment import
+    set:
+      extraEnvFrom:
+        - configMapRef: {name: shared-settings}
+    asserts:
+      - failedTemplate:
+          errorPattern: use individual extraEnv entries
+  - it: rejects an extra mount that shadows the relay trust bundle
+    set:
+      smtp.ca.existingConfigMap: relay-trust
+      extraVolumeMounts:
+        - {name: external, mountPath: /var/run/permesi/smtp-ca}
+    asserts:
+      - failedTemplate:
+          errorPattern: relay CA mount
+  - it: keeps the relay CA and backend TLS mounts distinct
+    set:
+      smtp.ca.existingConfigMap: relay-trust
+      tls.existingSecret: backend-tls
+      tls.pemBundlePath: /var/run/permesi/leaf.pem
+    asserts:
+      - failedTemplate:
+          errorPattern: relay CA mount

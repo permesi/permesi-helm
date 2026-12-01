@@ -248,7 +248,6 @@ terminationGracePeriodSeconds: 60
 revisionHistoryLimit: 5
 
 extraEnv: []
-extraEnvFrom: []
 extraVolumes: []
 extraVolumeMounts: []
 

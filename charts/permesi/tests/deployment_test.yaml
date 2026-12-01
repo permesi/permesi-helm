@@ -30,13 +30,7 @@ tests:
           path: spec.replicas
           value: 2
 
-  # An explicit entry wins over envFrom, so a shared ConfigMap or Secret cannot switch
-  # an opt-out on while the chart value says off.
   - it: sets the transport opt-outs to false explicitly by default
-    set:
-      extraEnvFrom:
-        - configMapRef:
-            name: shared-settings
     asserts:
       - contains:
           path: spec.template.spec.containers[0].env

@@ -27,7 +27,7 @@ for service in permesi genesis web; do
   dockerfile="services/$service/Dockerfile"
   if [[ "$service" == web ]]; then dockerfile=apps/web/Dockerfile; fi
   ref="localhost/permesi-candidate/$service:$APP_SHA"
-  podman build --format oci -f "$dockerfile" -t "$ref" .
+  podman build --platform linux/amd64 --pull=always --format oci -f "$dockerfile" -t "$ref" .
   podman save --format oci-archive -o "$root/archives/application-$service.tar" "$ref"
 done
 [[ "$(git rev-parse HEAD)" == "$APP_SHA" && -z "$(git status --porcelain)" ]] || {

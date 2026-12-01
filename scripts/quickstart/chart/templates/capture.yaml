@@ -1,0 +1,226 @@
+{{- if .Values.capture.enabled }}
+{{- $root := . }}
+{{- $name := include "quickstart.fullname" . }}
+{{- $release := .Values.capture.permesiRelease | default (trimSuffix "-quickstart" .Release.Name) }}
+{{- $web := .Values.capture.webServiceName | default (printf "%s-web" $release) }}
+{{- $api := include "quickstart.applicationName" (dict "root" . "service" "permesi") }}
+{{- $bao := printf "http://%s.%s.svc:%v" (include "quickstart.openbaoServiceName" .) .Release.Namespace .Values.openbao.service.port }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-public-ca
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "quickstart.labels" . | nindent 4 }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $name }}-capture
+  namespace: {{ .Release.Namespace }}
+  labels: {{- include "quickstart.labels" . | nindent 4 }}
+data:
+  capture-tls.sh: |
+    {{- .Files.Get "files/capture-tls.sh" | nindent 4 }}
+  capture-public-ca.sh: |
+    {{- .Files.Get "files/capture-public-ca.sh" | nindent 4 }}
+  nginx.conf: |
+    {{- .Files.Get "files/capture-frontend.conf" | replace "API_SERVICE" (printf "%s.%s.svc.cluster.local" $api .Release.Namespace) | replace "WEB_SERVICE" (printf "%s.%s.svc.cluster.local" $web .Release.Namespace) | nindent 4 }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}-public-ca
+  namespace: {{ .Release.Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ printf "%s-public-ca" $name | quote }}]
+    verbs: ["patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}-public-ca
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}-public-ca
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}-frontend
+    namespace: {{ .Release.Namespace }}
+{{- range $component := list "mailpit" "frontend" }}
+{{- $smtp := eq $component "mailpit" }}
+{{- $workload := printf "%s-%s" $name $component }}
+{{- $image := ternary $root.Values.capture.mailpitImage $root.Values.capture.frontendImage $smtp }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $workload }}
+  namespace: {{ $root.Release.Namespace }}
+  labels: {{- include "quickstart.labels" $root | nindent 4 }}
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $workload }}
+  namespace: {{ $root.Release.Namespace }}
+  labels: {{- include "quickstart.labels" $root | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "quickstart.selectorLabels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+  ports:
+    - name: {{ ternary "smtp" "https" $smtp }}
+      port: {{ ternary 1025 7443 $smtp }}
+      targetPort: {{ ternary 1025 7443 $smtp }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $workload }}
+  namespace: {{ $root.Release.Namespace }}
+  labels: {{- include "quickstart.labels" $root | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "quickstart.selectorLabels" $root | nindent 6 }}
+      app.kubernetes.io/component: {{ $component }}
+  template:
+    metadata:
+      labels:
+        {{- include "quickstart.selectorLabels" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $component }}
+      annotations:
+        checksum/capture: {{ printf "%s%s%s%s%s" ($root.Files.Get "files/capture-tls.sh") ($root.Files.Get "files/capture-public-ca.sh") ($root.Files.Get "files/capture-frontend.conf") $web $api | sha256sum }}
+    spec:
+      serviceAccountName: {{ $workload }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: {type: RuntimeDefault}
+      initContainers:
+        - name: issue-leaf
+          image: {{ include "quickstart.image" $root.Values.openbao.image | quote }}
+          imagePullPolicy: {{ $root.Values.openbao.image.pullPolicy }}
+          command: ["/bin/sh", "/scripts/capture-tls.sh"]
+          securityContext: {{- include "quickstart.containerSecurityContext" $root | nindent 12 }}
+          env:
+            - {name: BAO_ADDR, value: {{ $bao | quote }}}
+            - {name: FIXTURE_ROLE, value: {{ printf "capture-%s" $component | quote }}}
+            - {name: FIXTURE_HOST, value: {{ ternary $workload "localhost" $smtp | quote }}}
+            - {name: FIXTURE_TTL, value: {{ $root.Values.bootstrap.pki.ttl | quote }}}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: identity, mountPath: /identity, readOnly: true}
+            - {name: tls, mountPath: /tls}
+        {{- if not $smtp }}
+        - name: publish-public-ca
+          image: {{ include "quickstart.image" $image | quote }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          command: ["/bin/sh", "/scripts/capture-public-ca.sh"]
+          securityContext: {{- include "quickstart.containerSecurityContext" $root | nindent 12 }}
+          env:
+            - {name: NAMESPACE, value: {{ $root.Release.Namespace | quote }}}
+            - {name: PUBLIC_CA, value: {{ printf "%s-public-ca" $name | quote }}}
+          volumeMounts:
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            - {name: kubernetes, mountPath: /kubernetes, readOnly: true}
+            - {name: tls, mountPath: /fixture-ca.pem, subPath: ca.pem, readOnly: true}
+            - {name: publish-work, mountPath: /tmp}
+        {{- end }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "quickstart.image" $image | quote }}
+          imagePullPolicy: {{ $image.pullPolicy }}
+          securityContext: {{- include "quickstart.containerSecurityContext" $root | nindent 12 }}
+          {{- if $smtp }}
+          args: ["--quiet", "--listen", "127.0.0.1:8025", "--smtp", "0.0.0.0:1025", "--smtp-tls-cert", "/tls/chain.pem", "--smtp-tls-key", "/tls/key.pem", "--smtp-require-starttls", "--database", "/tmp/mailpit.db"]
+          readinessProbe:
+            exec: {command: ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8025/readyz"]}
+          {{- else }}
+          command: ["/bin/sh", "-ec"]
+          args:
+            - |
+              resolver=$(awk '$1=="nameserver" {print $2;exit}' /etc/resolv.conf)
+              case $resolver in *:*) resolver="[$resolver]";; esac
+              sed "s/DNS_RESOLVER/$resolver/" /scripts/nginx.conf > /tmp/nginx.conf
+              exec nginx -c /tmp/nginx.conf -g 'daemon off;'
+          readinessProbe:
+            exec: {command: ["curl", "--silent", "--fail", "--cacert", "/tls/ca.pem", "https://localhost:7443/quickstart/ready"]}
+          {{- end }}
+          resources:
+            requests: {cpu: 10m, memory: 16Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          volumeMounts:
+            - {name: tls, mountPath: /tls, readOnly: true}
+            - {name: tmp, mountPath: /tmp}
+            {{- if not $smtp }}
+            - {name: scripts, mountPath: /scripts, readOnly: true}
+            {{- end }}
+      volumes:
+        - name: scripts
+          configMap: {name: {{ $name }}-capture}
+        - name: tls
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: tmp
+          emptyDir: {sizeLimit: 64Mi}
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, audience: {{ $root.Values.bootstrap.kubernetesRoles.audience | quote }}, expirationSeconds: 600}
+        {{- if not $smtp }}
+        - name: publish-work
+          emptyDir: {medium: Memory, sizeLimit: 1Mi}
+        - name: kubernetes
+          projected:
+            sources:
+              - serviceAccountToken: {path: token, expirationSeconds: 600}
+              - configMap:
+                  name: kube-root-ca.crt
+                  items: [{key: ca.crt, path: ca.crt}]
+        {{- end }}
+{{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}-mailpit
+  namespace: {{ .Release.Namespace }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "quickstart.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: mailpit
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: permesi
+              app.kubernetes.io/instance: {{ $release | quote }}
+      ports: [{protocol: TCP, port: 1025}]
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- include "quickstart.selectorLabels" . | nindent 14 }}
+              app.kubernetes.io/component: openbao
+      ports: [{protocol: TCP, port: 8200}]
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+{{- end }}

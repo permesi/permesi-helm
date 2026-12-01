@@ -240,6 +240,7 @@ if ! "${H[@]}" upgrade --install "${QS_RELEASE}" "${QS_CHART}" -n "${NAMESPACE}"
     --set-string "fullnameOverride=${QS_FULLNAME}" \
     --set "bootstrap.services.permesi.serviceName=${PERMESI_NAME}" \
     --set "bootstrap.services.genesis.serviceName=${GENESIS_NAME}" \
+    --set-string "capture.permesiRelease=${PERMESI_RELEASE}" --set-string "capture.webServiceName=${RELEASE}-web" \
     --set "bootstrap.kubernetesRoles.permesi.serviceAccount=${PERMESI_NAME}" \
     --set "bootstrap.kubernetesRoles.genesis.serviceAccount=${GENESIS_NAME}" \
     "${QS_ARGS[@]}" "${qs_values[@]}" \
@@ -309,11 +310,25 @@ admission:
   issuer: "https://genesis.localhost:9443"
   audience: "permesi"
 auth:
-  frontendBaseUrl: "http://localhost:8080"
-  corsAllowedOrigins: "http://localhost:8080"
+  frontendBaseUrl: "https://localhost:7443"
+  corsAllowedOrigins: "https://localhost:7443"
   opaqueServerId: "api.localhost"
+smtp:
+  host: "${QS_FULLNAME}-mailpit"
+  port: 1025
+  from: "fixture@example.test"
+  tls: starttls
+  credentialSource: none
+  caPemFile: /var/run/permesi/quickstart-ca/ca.pem
+extraVolumes:
+  - name: quickstart-smtp-ca
+    configMap:
+      name: "${QS_FULLNAME}-public-ca"
+      items: [{key: ca.pem, path: ca.pem}]
+extraVolumeMounts:
+  - {name: quickstart-smtp-ca, mountPath: /var/run/permesi/quickstart-ca, readOnly: true}
 extraEnv:
-  - {name: PERMESI_EMAIL_DELIVERY, value: "outbox"}
+  - {name: PERMESI_PASSWORD_RESET_ENABLED, value: "true"}
   - {name: PERMESI_SIGNUP_MODE, value: "restricted"}
   - {name: PERMESI_SIGNUP_ALLOWED_DOMAINS, value: "example.test"}
   - {name: PERMESI_SIGNUP_DEVELOPMENT_DOMAINS, value: "example.test"}
@@ -329,7 +344,7 @@ EOF
   "${H[@]}" upgrade --install "${RELEASE}-web" "${CHARTS_DIR}/web" -n "$NAMESPACE" \
     --set-string "image.repository=$(lock web repository)" \
     --set-string "image.tag=$(lock web tag)" --set-string "image.digest=$(lock web digest)" \
-    --set runtimeConfig.apiBaseUrl=https://api.localhost:8443 \
+    --set runtimeConfig.apiBaseUrl=https://localhost:7443 \
     --set runtimeConfig.tokenBaseUrl=https://genesis.localhost:9443 \
     --set-string runtimeConfig.clientId=00000000-0000-0000-0000-000000000000 \
     --set runtimeConfig.opaqueServerId=api.localhost --wait --timeout "${TIMEOUT}s"

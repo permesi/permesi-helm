@@ -27,13 +27,13 @@ pids=()
 cleanup() { for pid in "${pids[@]}"; do kill "$pid" 2>/dev/null || true; done; }
 trap cleanup EXIT
 forward() {
-  "${K[@]}" port-forward --address 127.0.0.1 "svc/$1" "$2:8080" &
+  "${K[@]}" port-forward --address 127.0.0.1 "svc/$1" "$2" &
   pids+=("$!")
   echo "$3"
 }
-forward "$(fullname "${RELEASE}-web" web)" 8080 'Web: http://localhost:8080'
-forward "$(fullname "$RELEASE" permesi)" 8443 'API: https://api.localhost:8443'
-forward "$(fullname "${RELEASE}-genesis" genesis)" 9443 'Genesis: https://genesis.localhost:9443'
+forward "${qs}-frontend" 7443:7443 'Web: https://localhost:7443'
+forward "$(fullname "$RELEASE" permesi)" 8443:8080 'API: https://api.localhost:8443'
+forward "$(fullname "${RELEASE}-genesis" genesis)" 9443:8080 'Genesis: https://genesis.localhost:9443'
 echo 'Resolve api.localhost and genesis.localhost to 127.0.0.1; curl can use --resolve. Ctrl-C stops all forwards.'
 # Exit if any forward dies; EXIT trap stops the others.
 wait -n "${pids[@]}"

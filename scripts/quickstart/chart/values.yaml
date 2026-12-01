@@ -109,6 +109,22 @@ openbao:
     requests: {cpu: 100m, memory: 128Mi}
     limits: {cpu: 500m, memory: 256Mi}
 
+# Core development fixtures. Disable on the isolated Genesis-only helper.
+capture:
+  enabled: true
+  webServiceName: ""
+  permesiRelease: ""
+  mailpitImage:
+    repository: docker.io/axllent/mailpit
+    tag: v1.34.0
+    digest: sha256:23a2ef85bc50853ab3093645d1d64679afd8887e89da5e48a88940c172591a4e
+    pullPolicy: IfNotPresent
+  frontendImage:
+    repository: docker.io/nginxinc/nginx-unprivileged
+    tag: stable-alpine
+    digest: sha256:f5116ed4606f3eb015dd4a8e28cb9b351476dc0ad4bc6e9f93b19cec130cdf03
+    pullPolicy: IfNotPresent
+
 credentialsJob:
   ttlSecondsAfterFinished: 3600
 

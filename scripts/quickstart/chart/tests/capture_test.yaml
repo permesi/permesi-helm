@@ -1,0 +1,49 @@
+suite: private development capture and frontend
+release:
+  name: permesi
+  namespace: qs-regression
+templates:
+  - capture.yaml
+set:
+  acknowledgeDevelopment: true
+tests:
+  - it: omits all capture and edge authority on the isolated Genesis helper
+    set:
+      capture.enabled: false
+    asserts:
+      - hasDocuments:
+          count: 0
+  - it: exposes only required STARTTLS to Permesi while capture HTTP binds pod loopback
+    asserts:
+      - equal:
+          path: spec.ports
+          value: [{name: smtp, port: 1025, targetPort: 1025}]
+        documentIndex: 5
+      - equal:
+          path: spec.template.spec.containers[0].args
+          value: ["--quiet", "--listen", "127.0.0.1:8025", "--smtp", "0.0.0.0:1025", "--smtp-tls-cert", "/tls/chain.pem", "--smtp-tls-key", "/tls/key.pem", "--smtp-require-starttls", "--database", "/tmp/mailpit.db"]
+        documentIndex: 6
+      - equal:
+          path: spec.ingress[0].from[0].podSelector.matchLabels
+          value:
+            app.kubernetes.io/name: permesi
+            app.kubernetes.io/instance: permesi
+        documentIndex: 10
+  - it: keeps serving processes separated from the Kubernetes tokens and signing keys of other workloads
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+        documentIndex: 9
+      - equal:
+          path: rules
+          value:
+            - apiGroups: [""]
+              resources: ["configmaps"]
+              resourceNames: ["permesi-permesi-quickstart-public-ca"]
+              verbs: ["patch"]
+        documentIndex: 2
+      - contains:
+          path: spec.template.spec.initContainers[0].env
+          content: {name: FIXTURE_ROLE, value: capture-frontend}
+        documentIndex: 9

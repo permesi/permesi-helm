@@ -146,6 +146,14 @@ spec:
               value: {{ .Values.bootstrap.pki.maxTtl | quote }}
             - name: OIDC_ENABLED
               value: {{ .Values.bootstrap.oidcSigning.enabled | quote }}
+            - name: CAPTURE_ENABLED
+              value: {{ .Values.capture.enabled | quote }}
+            - name: CAPTURE_MAILPIT_HOST
+              value: {{ printf "%s-mailpit" $fullname | quote }}
+            - name: CAPTURE_MAILPIT_SA
+              value: {{ printf "%s-mailpit" $fullname | quote }}
+            - name: CAPTURE_FRONTEND_SA
+              value: {{ printf "%s-frontend" $fullname | quote }}
             - name: PERMESI_DNS_NAMES
               value: {{ include "quickstart.serviceDnsNames" (dict "name" (include "quickstart.applicationName" (dict "root" . "service" "permesi")) "svc" $svc.permesi "ns" .Release.Namespace) | quote }}
             - name: GENESIS_DNS_NAMES

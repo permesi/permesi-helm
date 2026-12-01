@@ -33,3 +33,12 @@ TokenReview pregrant interface:
   to application or bootstrap ServiceAccounts. Pregranted RBAC is operator-owned;
   do not switch an existing Helm-owned binding to pregrant mode without first
   arranging a separate operator-owned grant (Helm removes its managed binding).
+{{ if .Values.capture.enabled }}
+The development frontend is https://localhost:7443 through connect.sh. Trust the
+public root only in the disposable browser profile. The Mailpit Service accepts
+STARTTLS on 1025 from Permesi. Its sensitive capture UI/API listens only on pod
+loopback. A namespace operator can port-forward Deployment
+{{ include "quickstart.fullname" . }}-mailpit on 8025 when inspecting synthetic mail.
+The two fixture leaf keys live in separate memory-backed Pod volumes. Restart the
+fixture Deployments to reissue their leaves after the configured development PKI TTL.
+{{ end }}

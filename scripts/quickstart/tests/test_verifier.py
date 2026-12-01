@@ -4,6 +4,7 @@
 These tests check shell control flow; the real-cluster regression driver supplies
 the independent database/OpenBao proof and protected-state assertions.
 """
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -97,6 +98,36 @@ vroot() {
         section = self.source('for k in transit/permesi/keys/totp', 'seed_fp=')
         result = self.shell(fixture + section)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_privileged_inspection_requires_exactly_read_on_the_workload_token(self):
+        helper = self.source("read_only_path() {", 'allow "permesi reads its outbox key ring"')
+        fake = """
+K=(operator)
+OPENBAO_DEPLOY=owned
+operator() {
+  [[ "$*" == 'exec -i deploy/owned -c openbao -- bao write -format=json sys/capabilities token=- path=fixture' ]] || return 3
+  [[ "$(cat)" == 'private-fixture-token' ]] || return 4
+  printf '%s' "$CAPS"
+}
+"""
+        for capabilities in (["read"], ["create", "read"], ["deny"]):
+            result = self.shell(fake + helper + 'read_only_path private-fixture-token fixture',
+                                CAPS=json.dumps({"data": {"capabilities": capabilities}}))
+            self.assertEqual(result.returncode == 0, capabilities == ["read"])
+            self.assertNotIn("private-fixture-token", result.stdout + result.stderr)
+
+    def test_absent_service_account_fallback_has_no_default_policy(self):
+        function = self.source('role_token() {', 'section "Split trust')
+        fake = """
+K=(absent)
+absent() { return 1; }
+vroot() {
+  if [[ "$1" == read ]]; then echo '[fixture]'; return; fi
+  [[ "$*" == 'token create -field=token -ttl=10m -no-default-policy -policy=fixture' ]]
+}
+"""
+        result = self.shell(fake + function + "role_token permesi absent")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_disabled_oidc_requires_actual_signing_denial(self):
         policy = self.source('allow() {', 'allow "permesi reads')

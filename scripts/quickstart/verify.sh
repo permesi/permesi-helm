@@ -230,7 +230,7 @@ role_token() {
   else
     local p args=()
     for p in $(vroot read -field=token_policies "auth/kubernetes/role/${role}" | tr -d '[]'); do args+=("-policy=${p}"); done
-    vroot token create -field=token -ttl=10m "${args[@]}"
+    vroot token create -field=token -ttl=10m -no-default-policy "${args[@]}"
   fi
 }
 
@@ -259,9 +259,17 @@ deny "permesi -> pki-int/issue/genesis-runtime" "${PT}" write pki-int/issue/gene
 deny "permesi -> transit/permesi/keys/oidc-signing/rotate" "${PT}" write -f transit/permesi/keys/oidc-signing/rotate
 deny "permesi -> token creation" "${PT}" token create -ttl=5m
 deny "genesis -> secret/permesi/data/config" "${GT}" read secret/permesi/data/config
+# Scoped workload tokens do not have sys/capabilities-self. The verifier sends
+# the token on stdin to its existing bootstrap operator and accepts exactly read.
+read_only_path() {
+  local token="$1" path="$2"
+  printf '%s' "$token" | "${K[@]}" exec -i "deploy/${OPENBAO_DEPLOY}" -c openbao -- \
+    bao write -format=json sys/capabilities token=- path="$path" \
+    | python3 -c 'import json,sys; sys.exit(json.load(sys.stdin)["data"]["capabilities"] != ["read"])'
+}
 allow "permesi reads its outbox key ring" "${PT}" kv get -mount=secret/permesi -field=active_kid email-outbox
 for path in secret/permesi/data/email-outbox secret/permesi/data/smtp; do
-  check "permesi has read-only access to ${path}" test "$(vas "${PT}" token capabilities "${path}")" = "read"
+  check "permesi has read-only access to ${path}" read_only_path "${PT}" "${path}"
   deny "genesis -> ${path}" "${GT}" read "${path}"
 done
 deny "genesis -> database/creds/permesi" "${GT}" read database/creds/permesi
@@ -323,6 +331,11 @@ done
 
 section "Identity fingerprints (compare across reruns; no secret material)"
 echo "INFO: opaque_server_seed sha256[:12]=${seed_fp}"
+ring_fp="$(vroot kv get -format=json -mount=secret/permesi email-outbox | python3 -c '
+import hashlib, json, sys
+record = json.load(sys.stdin)["data"]["data"]
+print(hashlib.sha256(json.dumps(record, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:12])')"
+echo "INFO: email-outbox ring sha256[:12]=${ring_fp}"
 echo "INFO: pki-int ca_chain sha256[:12]=${ca_fp}"
 echo "INFO: transit genesis-signing latest_version=$(vroot read -field=latest_version transit/genesis/keys/genesis-signing)"
 echo "INFO: transit genesis-signing public keys sha256[:12]=$(vroot read -field=keys transit/genesis/keys/genesis-signing | sha256sum | cut -c1-12)"

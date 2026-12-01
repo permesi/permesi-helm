@@ -4,6 +4,7 @@
 # openbao/contrib/opentofu module into explicit bao CLI operations, with
 # Kubernetes auth instead of AppRole/cert auth. Existing mounts/keys are
 # type-checked before reuse; failures are fatal (no `|| true`).
+set +x
 set -eu
 
 export BAO_ADDR="${BAO_ADDR:?BAO_ADDR required}"
@@ -27,6 +28,7 @@ PERMESI_DNS_NAMES="${PERMESI_DNS_NAMES:?PERMESI_DNS_NAMES required}"
 GENESIS_DNS_NAMES="${GENESIS_DNS_NAMES:?GENESIS_DNS_NAMES required}"
 OPENBAO_PUBLIC_ADDR="${OPENBAO_PUBLIC_ADDR:?OPENBAO_PUBLIC_ADDR required}"
 STATE_DIR="${STATE_DIR:-/state}"
+CAPTURE_ENABLED="${CAPTURE_ENABLED:-false}"
 
 log() { echo "openbao-bootstrap: $*"; }
 die() { echo "openbao-bootstrap: ERROR: $*" >&2; exit 1; }
@@ -97,24 +99,54 @@ kv_version="$(bao read -format=json sys/mounts/secret/permesi | grep -o '"versio
 # when the retained databases currently contain no users.
 retained="$(cat "${STATE_DIR}/retained-database-count" 2>/dev/null || echo unknown)"
 
-seed=no; pepper=no
-bao kv get -mount=secret/permesi -field=opaque_server_seed config >/dev/null 2>&1 && seed=yes
-bao kv get -mount=secret/permesi -field=mfa_recovery_pepper config >/dev/null 2>&1 && pepper=yes
-if [ "$seed" = no ] && [ "$pepper" = no ]; then
-  case "$retained" in
-    0) ;;
-    *) die "secret/permesi/config is absent with ${retained} retained application database(s): lost dev OpenBao state is not recoverable by generating a new OPAQUE seed. Reset the development install (delete the release namespace) or restore OpenBao." ;;
-  esac
-  # 32 random bytes, standard base64 (matches the module's random_id.b64_std).
-  bao kv put -mount=secret/permesi config \
-    opaque_server_seed="$(head -c 32 /dev/urandom | base64 | tr -d '\n')" \
-    mfa_recovery_pepper="$(head -c 32 /dev/urandom | base64 | tr -d '\n')" >/dev/null
-  log "generated opaque_server_seed and mfa_recovery_pepper"
-elif [ "$seed" = yes ] && [ "$pepper" = yes ]; then
-  log "secret/permesi/config already populated; not regenerating"
-else
-  die "secret/permesi/config is partially populated; refusing to replace cryptographic identity"
+# Read metadata first so transport/ACL failures and deleted or malformed records
+# cannot be interpreted as a fresh installation. CAS zero also fences concurrent creation.
+needs_identity() {
+  record=$1
+  if current=$(bao read -field=current_version "secret/permesi/metadata/$record" 2>&1); then
+    case "$current" in ''|*[!0-9]*|0) die "invalid metadata for secret/permesi/$record" ;; esac
+    return 1
+  fi
+  [ "$current" = "No value found at secret/permesi/metadata/$record" ] ||
+    die "cannot inspect secret/permesi/$record"
+  [ "$retained" = 0 ] ||
+    die "secret/permesi/$record is absent with ${retained} retained application database(s); restore OpenBao"
+  return 0
+}
+
+random_key() {
+  value=$(head -c 32 /dev/urandom | base64)
+  [ "${#value}" -eq 44 ] || return 1
+  printf %s "$value"
+}
+
+require_fields() {
+  record=$1
+  shift
+  for field do
+    bao kv get -mount=secret/permesi -field="$field" "$record" >/dev/null ||
+      die "secret/permesi/$record is partially populated or unreadable"
+  done
+}
+
+if needs_identity config; then
+  seed=$(random_key) || die "cannot generate OPAQUE seed"
+  pepper=$(random_key) || die "cannot generate recovery pepper"
+  printf '{"opaque_server_seed":"%s","mfa_recovery_pepper":"%s"}' "$seed" "$pepper" |
+    bao kv put -mount=secret/permesi -cas=0 config - >/dev/null
+  unset seed pepper
 fi
+require_fields config opaque_server_seed mfa_recovery_pepper
+
+if needs_identity email-outbox; then
+  key=$(random_key) || die "cannot generate outbox key"
+  printf '{"active_kid":"quickstart","keys":{"quickstart":"%s"}}' "$key" |
+    bao kv put -mount=secret/permesi -cas=0 email-outbox - >/dev/null
+  unset key
+fi
+# Permesi validates every key and the active identifier before it becomes ready.
+# Reuse the complete current ring, including any retained decryption keys.
+require_fields email-outbox active_kid keys
 
 # --- 3. transit mounts + keys ------------------------------------------------
 # TOTP and OIDC keys rotate every 30 days. Operators stage, publish and activate
@@ -279,6 +311,37 @@ k8s_role() {
 }
 k8s_role permesi "${PERMESI_SA}" "${permesi_policies}"
 k8s_role genesis "${GENESIS_SA}" "genesis,genesis-pki"
+
+# Local capture has two independent identities. Each can issue a leaf only for
+# its own exact hostname. Removing the policies on disable also cuts off issued tokens.
+case "$CAPTURE_ENABLED" in
+  true)
+    : "${CAPTURE_MAILPIT_HOST:?}" "${CAPTURE_MAILPIT_SA:?}" "${CAPTURE_FRONTEND_SA:?}"
+    for exact in "$CAPTURE_MAILPIT_HOST" "$CAPTURE_MAILPIT_SA" "$CAPTURE_FRONTEND_SA"; do
+      case "$exact" in *[!a-z0-9.-]*) die "invalid capture hostname or service account" ;; esac
+    done
+    [ "$CAPTURE_MAILPIT_SA" != "$CAPTURE_FRONTEND_SA" ] || die "capture identities must be distinct"
+    for account in "$CAPTURE_MAILPIT_SA" "$CAPTURE_FRONTEND_SA"; do
+      [ "$account" != "$PERMESI_SA" ] && [ "$account" != "$GENESIS_SA" ] ||
+        die "capture service accounts must be separate from runtime identities"
+    done
+    pki_role capture-mailpit "$CAPTURE_MAILPIT_HOST"
+    pki_role capture-frontend localhost
+    for fixture in capture-mailpit capture-frontend; do
+      bao policy write "$fixture" "/policies/$fixture.hcl" >/dev/null
+    done
+    k8s_role capture-mailpit "$CAPTURE_MAILPIT_SA" capture-mailpit
+    k8s_role capture-frontend "$CAPTURE_FRONTEND_SA" capture-frontend
+    ;;
+  false)
+    for fixture in capture-mailpit capture-frontend; do
+      bao delete "auth/kubernetes/role/$fixture" >/dev/null
+      bao policy delete "$fixture" >/dev/null
+      bao delete "pki-int/roles/$fixture" >/dev/null
+    done
+    ;;
+  *) die "CAPTURE_ENABLED must be true or false" ;;
+esac
 
 # --- 7. Genesis edge rate quotas (module quotas.tf) --------------------------
 # Separate buckets per edge path; the login quota binds the genesis role on the

@@ -8,8 +8,8 @@ session and its grants must not depend on it, and this is the check that would
 catch a core handler that started calling it.
 
 This is a functional gate, not a load or latency measurement. Requests use the
-trusted TLS roots and the public OPAQUE/OAuth APIs. The only database read is the
-newly registered fixture user's development mailbox.
+trusted TLS roots and the public OPAQUE/OAuth APIs. A private SMTP capture supplies the original signup link,
+and database checks observe the account through its verification transition.
 """
 import base64
 from collections import Counter
@@ -31,7 +31,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 common = runpy.run_path(str(Path(__file__).resolve().parents[1] / "verify-runtime.py"))
 run, require = common["run"], common["require"]
 ISSUER = "https://api.localhost:8443"
-FRONTEND = "http://localhost:8080"
+FRONTEND = common["MAIL"]["ORIGIN"]
 CALLBACK = "https://client.example.test/callback"
 
 
@@ -126,21 +126,10 @@ def measure(kube, core, edge, binary, record, *, login_only=False):
         def admission():
             return api("/token?client_id=00000000-0000-0000-0000-000000000000", edge_request=True,
                        headers={"Origin": FRONTEND})["token"]
-        log = run([binary, str(ca)], env={**os.environ, "QS_API_PORT": str(app_port), "QS_GENESIS_PORT": str(edge_port)})
-        email = re.search(r"pending-account email=(qs-[a-f0-9]+@example\.test)", log).group(1)
-        link = run(kube + ["exec", core + "-postgresql-0", "-c", "postgresql", "--", "psql", "-X", "-U", "postgres",
-                           "-d", "permesi", "-tAc", "SELECT payload_json->>'verify_url' FROM email_outbox WHERE to_email='" + email + "'"])
-        verification = parse_qs(urlsplit(link).fragment)["token"][0]
+        output = run([binary, str(ca), "--report-private-account"], env={
+            **os.environ, "QS_API_PORT": str(app_port), "QS_GENESIS_PORT": str(edge_port), "QS_ORIGIN": FRONTEND})
+        email = common["verify_signup"](kube, core, output, tls, app_port, edge_port)
         auth = {"X-Permesi-Zero-Token": admission(), "Origin": FRONTEND}
-        # The link only activates together with the cookie signup gave the registering browser.
-        # Application builds from before that binding set no cookie and verify on the link alone.
-        binding = re.search(r"pending-account binding=(permesi_signup=[A-Za-z0-9_-]+)", log)
-        if binding:
-            api("/v1/auth/verify-email", "POST", data={"token": verification}, headers=auth, expect=(409,))
-            auth_bound = {**auth, "X-Permesi-Zero-Token": admission(), "Cookie": binding.group(1)}
-            api("/v1/auth/verify-email", "POST", data={"token": verification}, headers=auth_bound, expect=(204,))
-        else:
-            api("/v1/auth/verify-email", "POST", data={"token": verification}, headers=auth, expect=(204,))
         with subprocess.Popen([binary, "--login-proof", email], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                               text=True) as proof:
             try:

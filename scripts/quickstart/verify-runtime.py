@@ -6,11 +6,14 @@ mutates only this quickstart's backend Deployments/pods; requires short leaf TTL
 (install.sh --pki-ttl 2m). Admission client is built with Cargo, or supplied with
 QS_ADMISSION_BIN (use a musl build when running inside the Alpine hc container).
 """
+from contextlib import closing
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import selectors
 import socket
 import ssl
@@ -18,6 +21,8 @@ import subprocess
 import tempfile
 import time
 
+
+MAIL = runpy.run_path(str(Path(__file__).with_name("tests") / "captured_mail.py"))
 
 def run(args, **kwargs):
     result = subprocess.run(args, text=True, capture_output=True, **kwargs)
@@ -40,9 +45,9 @@ def fullname(release, chart):
 class PortForward:
     """A loopback listener owned by one kubectl child, never a probed old port."""
 
-    def __init__(self, kubectl, target, remote_port=8080, timeout=20):
+    def __init__(self, kubectl, target, remote_port=8080, timeout=20, local_port=None):
         self.process = subprocess.Popen(
-            kubectl + ['port-forward', '--address', '127.0.0.1', target, f':{remote_port}'],
+            kubectl + ['port-forward', '--address', '127.0.0.1', target, f'{local_port or ""}:{remote_port}'],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0)
         self.port = None
         try:
@@ -60,7 +65,7 @@ class PortForward:
                         while b'\n' in pending:
                             line, pending = pending.split(b'\n', 1)
                             match = re.fullmatch(rb'Forwarding from 127\.0\.0\.1:(\d+) -> \d+\r?', line)
-                            if match:
+                            if match and (local_port is None or int(match.group(1)) == local_port):
                                 self.check()
                                 self.port = int(match.group(1))
                                 return
@@ -82,6 +87,59 @@ class PortForward:
                 self.process.kill()
                 self.process.wait(timeout=5)
         self.process.stdout.close()
+
+
+def verify_signup(kube, helper, output, tls, api_port, genesis_port, *, postgres_pod=None):
+    """Verify the original delivery with its cookie and check protected state before and after redemption."""
+    postgres_pod = postgres_pod or helper + "-postgresql-0"
+    email, binding = MAIL["signup_account"](output)
+    with closing(PortForward(kube, "deploy/" + helper + "-mailpit", 8025)) as capture:
+        link = MAIL["captured_link"](capture.port, email)
+    token = link.partition("#token=")[2]
+
+    def request(host, port, method, path, body=None, headers=None):
+        with socket.create_connection(("127.0.0.1", port), timeout=10) as sock:
+            with tls.wrap_socket(sock, server_hostname=host) as stream:
+                with closing(http.client.HTTPConnection(host, timeout=10)) as conn:
+                    conn.sock = stream
+                    conn.request(method, path, body, {"Origin": MAIL["ORIGIN"], **(headers or {})})
+                    response = conn.getresponse()
+                    return response.status, response.read()
+
+    def redeem(cookie, expected):
+        status, response = request("genesis.localhost", genesis_port, "GET",
+                                   "/token?client_id=00000000-0000-0000-0000-000000000000")
+        if status != 200:
+            raise RuntimeError("Genesis did not issue admission for signup verification")
+        headers = {"Content-Type": "application/json", "X-Permesi-Zero-Token": json.loads(response)["token"]}
+        if cookie:
+            headers["Cookie"] = cookie
+        status, _ = request("api.localhost", api_port, "POST", "/v1/auth/verify-email",
+                            json.dumps({"token": token}), headers)
+        if status != expected:
+            raise RuntimeError(f"Signup verification returned {status}; expected {expected}")
+
+    def state():
+        query = ("SELECT u.status::text, (u.email_verified_at IS NOT NULL), e.status::text, "
+                 "e.outcome, (e.sealed_payload IS NULL) FROM users u JOIN email_outbox e ON "
+                 "e.user_id=u.id AND e.to_email=u.email WHERE e.purpose='verify_email' AND u.email='" + email + "'")
+        return run(kube + ["exec", postgres_pod, "-c", "postgresql", "--", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+                           "-U", "postgres", "-d", "permesi", "-tAc", query])
+
+    pending = "pending_verification|f|sent|smtp_accepted|t"
+    deadline = time.monotonic() + 15
+    while state() != pending:
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Missing pending account or durable SMTP acceptance for original signup")
+        time.sleep(.2)
+    redeem(None, 409)
+    if state() != pending:
+        raise RuntimeError("Unbound verification changed protected account state")
+    redeem(binding, 204)
+    redeem(binding, 400)
+    if state() != "active|t|sent|smtp_accepted|t":
+        raise RuntimeError("Original verification did not activate the account")
+    return email
 
 
 def main():
@@ -177,7 +235,8 @@ def main():
         if svc == 'permesi':
             denials.append(('write', 'transit/genesis/sign/genesis-signing', 'input=cXVpY2tzdGFydA=='))
         else:
-            denials.extend([('read', 'secret/permesi/data/config'),
+            denials.extend([('read', 'secret/permesi/data/email-outbox'), ('read', 'secret/permesi/data/smtp'),
+                            ('read', 'secret/permesi/data/config'),
                             ('write', 'transit/permesi/sign/oidc-signing', 'input=cXVpY2tzdGFydA==')])
         for args in denials:
             result = proxy(pod_name, *args)
@@ -205,8 +264,8 @@ def main():
         wrong_ca = tmp / 'wrong-ca.pem'
         wrong_ca.write_text(kj('get', 'configmap', 'kube-root-ca.crt')['data']['ca.crt'])
         tls = ssl.create_default_context(cafile=str(ca))
-        def forward(target):
-            owned = PortForward(k, target)
+        def forward(target, remote_port=8080):
+            owned = PortForward(k, target, remote_port)
             forwards.append(owned)
             return owned
         ports = {}
@@ -229,17 +288,13 @@ def main():
                 check_forward(svc)
             env = dict(os.environ, QS_API_PORT=str(ports['permesi']),
                        QS_GENESIS_PORT=str(genesis_port if genesis_port is not None else ports['genesis']))
-            cmd = [binary, str(ca)] + (['--expect-rejected'] if expect_rejected else [])
-            output = run(cmd, env=env)
-            print(output, flush=True)
-            if not expect_rejected:
-                email = re.search(r'pending-account email=([a-z0-9-]+@example.test)', output)
-                require(email is not None, 'OPAQUE signup completed with an identifiable pending account')
-                email = email.group(1)
-                query = ("SELECT (SELECT count(*) FROM users WHERE email='" + email + "' AND status='pending_verification')||','||"
-                         "(SELECT count(*) FROM email_outbox WHERE to_email='" + email + "' AND payload_json IS NOT NULL)")
-                counts = run(k + ['exec', postgres_pod, '-c', 'postgresql', '--', 'psql', '-X', '-U', 'postgres', '-d', 'permesi', '-tAc', query])
-                require(counts == '1,1', 'PostgreSQL contains pending OPAQUE user and verification outbox receipt (payload not printed)')
+            cmd = [binary, str(ca), '--expect-rejected' if expect_rejected else '--report-private-account']
+            output = run(cmd, env={**env, 'QS_ORIGIN': MAIL['ORIGIN']})
+            if expect_rejected:
+                require('wrong issuer/audience token rejected' in output, 'wrong admission profile rejected')
+            else:
+                verify_signup(k, qs, output, tls, ports['permesi'], ports['genesis'], postgres_pod=postgres_pod)
+                require(True, 'real OPAQUE signup/finish 201; captured verification requires the registering browser and rejects replay')
         def status_snapshot(pod):
             p = kj('get', 'pod', pod)
             statuses = p['status'].get('containerStatuses', []) + p['status'].get('initContainerStatuses', [])
@@ -259,11 +314,12 @@ def main():
                         require(True, f'{svc}: {label} rejected by TLS validation')
                     else:
                         raise RuntimeError(f'{svc}: {label} unexpectedly accepted')
-            web_forward = forward('svc/' + web)
+            web_forward = forward('svc/' + qs + '-frontend', 7443)
             web_forward.check()
-            config = run(['curl', '--noproxy', '*', '-fsS', f'http://127.0.0.1:{web_forward.port}/config.js'])
+            config = run(['curl', '--noproxy', '*', '--cacert', str(ca), '--connect-to',
+                          f'localhost:7443:127.0.0.1:{web_forward.port}', '-fsS', MAIL['ORIGIN'] + '/config.js'])
             config = json.loads(config.split('=', 1)[1].strip().rstrip(';'))
-            require(config == dict(api_base_url='https://api.localhost:8443', token_base_url='https://genesis.localhost:9443',
+            require(config == dict(api_base_url=MAIL['ORIGIN'], token_base_url='https://genesis.localhost:9443',
                                    client_id='00000000-0000-0000-0000-000000000000', opaque_server_id='api.localhost'),
                     'web /config.js contains intended browser URLs, client UUID and OPAQUE ID')
             admission()

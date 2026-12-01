@@ -3,6 +3,7 @@ import copy
 import json
 from pathlib import Path
 import runpy
+import ssl
 import subprocess
 
 helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / "verify-runtime.py"))
@@ -16,6 +17,8 @@ def install_dependencies(kube, helm, fixture, values, directory, namespace):
     for service, prefix in prefixes.items():
         helper = copy.deepcopy(quickstart)
         helper.pop("enabled")
+        helper["capture"] = {**helper.get("capture", {}), "enabled": service == "permesi",
+                             "webServiceName": "permesi-web", "permesiRelease": "permesi"}
         helper["fullnameOverride"] = prefix
         peer = "permesi" if service == "genesis" else "genesis"
         helper["bootstrap"]["kubernetesRoles"][peer]["serviceAccount"] = "unused-" + peer
@@ -24,6 +27,9 @@ def install_dependencies(kube, helm, fixture, values, directory, namespace):
         run(helm + ["install", prefix, str(fixture / "scripts/quickstart/chart"), "-f", str(path),
                     "--wait", "--wait-for-jobs", "--timeout", "300s"])
         v = values[service]
+        if service == "permesi":
+            v["smtp"]["host"] = prefix + "-mailpit"
+            next(volume for volume in v["extraVolumes"] if volume["name"] == "smtp-ca")["configMap"]["name"] = prefix + "-public-ca"
         v["database"]["dsn"]["value"] = v["database"]["dsn"]["value"].replace("permesi-quickstart-postgresql",
                                                                              prefix + "-postgresql")
         v["openbao"]["agent"]["address"] = f"http://{prefix}-openbao.{namespace}.svc:8200"
@@ -136,7 +142,8 @@ def verify_isolation(kube):
             require(not _login(kube, side, account, role, audience),
                     f"{side} OpenBao refuses the {account} identity for role {role}")
         for side, token, owner, operations in (
-                ("core", edge_token, "edge", (["read", "secret/permesi/data/config"], ["read", "database/creds/permesi"],
+                ("core", edge_token, "edge", (["read", "secret/permesi/data/config"], ["read", "secret/permesi/data/email-outbox"],
+                                              ["read", "secret/permesi/data/smtp"], ["read", "database/creds/permesi"],
                                               ["read", "secret/permesi/data/admission-authority"])),
                 ("edge", core_token, "core", (["write", "transit/genesis/sign/genesis-signing", "input=aGk=", "key_version=1"],
                                               ["read", "database/creds/genesis"], ["read", SIGNING_KEY]))):
@@ -174,6 +181,8 @@ def verify_isolation(kube):
                       ["list", address, "transit/genesis/keys"],
                       ["read", address, "database/creds/genesis"],
                       ["read", address, "secret/permesi/data/config"],
+                      ["read", address, "secret/permesi/data/email-outbox"],
+                      ["read", address, "secret/permesi/data/smtp"],
                       ["write", address, "-f", "auth/token/create"]):
         path = next(part for part in operation[2:] if not part.startswith("-"))
         require(_denied(reader + operation), f"admission reader is denied: {operation[0]} {path}")
@@ -223,6 +232,10 @@ def verify(kube, lock, client, namespace):
             time.sleep(1)
         else:
             raise RuntimeError("core admission authority never became healthy")
-        out = run([client, str(ca)], env={**os.environ, "QS_API_PORT": ports["permesi"], "QS_GENESIS_PORT": ports["genesis"]})
-        require("signup/finish 201" in out, "completed OPAQUE signup across the isolated dependencies")
+        helper = "core-quickstart"
+        out = run([client, str(ca), "--report-private-account"], env={**os.environ, "QS_API_PORT": ports["permesi"],
+                  "QS_GENESIS_PORT": ports["genesis"], "QS_ORIGIN": helpers["MAIL"]["ORIGIN"]})
+        helpers["verify_signup"](kube, helper, out, ssl.create_default_context(cafile=str(ca)),
+                                 int(ports["permesi"]), int(ports["genesis"]))
+        require(True, "captured signup and binding verified across the isolated dependencies")
     verify_isolation(kube)

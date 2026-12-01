@@ -42,7 +42,7 @@ def trial(kube, core="permesi-quickstart", edge="permesi-quickstart", reader=Non
         with socket.create_connection(("127.0.0.1", port), timeout=5) as raw:
             with tls.wrap_socket(raw, server_hostname=host) as stream:
                 connection.sock = stream
-                headers = {"Origin": "http://localhost:8080"}
+                headers = {"Origin": helpers["MAIL"]["ORIGIN"]}
                 body = None
                 if token:
                     # Standard compressed Ristretto255 generator, a valid blinded group element.

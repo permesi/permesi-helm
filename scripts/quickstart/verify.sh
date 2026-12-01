@@ -259,6 +259,11 @@ deny "permesi -> pki-int/issue/genesis-runtime" "${PT}" write pki-int/issue/gene
 deny "permesi -> transit/permesi/keys/oidc-signing/rotate" "${PT}" write -f transit/permesi/keys/oidc-signing/rotate
 deny "permesi -> token creation" "${PT}" token create -ttl=5m
 deny "genesis -> secret/permesi/data/config" "${GT}" read secret/permesi/data/config
+allow "permesi reads its outbox key ring" "${PT}" kv get -mount=secret/permesi -field=active_kid email-outbox
+for path in secret/permesi/data/email-outbox secret/permesi/data/smtp; do
+  check "permesi has read-only access to ${path}" test "$(vas "${PT}" token capabilities "${path}")" = "read"
+  deny "genesis -> ${path}" "${GT}" read "${path}"
+done
 deny "genesis -> database/creds/permesi" "${GT}" read database/creds/permesi
 deny "genesis -> transit/permesi/decrypt/totp" "${GT}" write transit/permesi/decrypt/totp ciphertext=vault:v1:AAAA
 deny "genesis -> transit/permesi/sign/oidc-signing" "${GT}" write transit/permesi/sign/oidc-signing input=cXVpY2tzdGFydA==

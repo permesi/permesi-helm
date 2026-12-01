@@ -47,6 +47,17 @@ class PortForwardTests(unittest.TestCase):
             with self.assertRaises(ProcessLookupError):
                 os.kill(int(pid.read_text()), 0)
 
+    def test_public_browser_port_requires_its_own_listener_at_the_expected_port(self):
+        wrong = self.child('import time; print("Forwarding from 127.0.0.1:12121 -> 7443", flush=True); time.sleep(2)')
+        with self.assertRaisesRegex(RuntimeError, 'announced its own'):
+            runtime.PortForward(wrong, 'ignored', remote_port=7443, local_port=7443, timeout=.1)
+        correct = self.child('import sys,time; assert sys.argv[-1]=="7443:7443"; print("Forwarding from 127.0.0.1:7443 -> 7443", flush=True); time.sleep(2)')
+        forward = runtime.PortForward(correct, 'ignored', remote_port=7443, local_port=7443)
+        try:
+            self.assertEqual(forward.port, 7443)
+        finally:
+            forward.close()
+
     def test_exit_after_readiness_is_detected(self):
         forward = runtime.PortForward(self.child('import time; print("Forwarding from 127.0.0.1:12345 -> 8080",flush=True); time.sleep(.1)'), 'ignored')
         try:

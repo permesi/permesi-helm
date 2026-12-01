@@ -29,7 +29,7 @@ def install_dependencies(kube, helm, fixture, values, directory, namespace):
         v = values[service]
         if service == "permesi":
             v["smtp"]["host"] = prefix + "-mailpit"
-            next(volume for volume in v["extraVolumes"] if volume["name"] == "smtp-ca")["configMap"]["name"] = prefix + "-public-ca"
+            v["smtp"]["ca"]["existingConfigMap"] = prefix + "-public-ca"
         v["database"]["dsn"]["value"] = v["database"]["dsn"]["value"].replace("permesi-quickstart-postgresql",
                                                                              prefix + "-postgresql")
         v["openbao"]["agent"]["address"] = f"http://{prefix}-openbao.{namespace}.svc:8200"

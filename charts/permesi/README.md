@@ -203,9 +203,11 @@ permesi:
 
 ## SMTP and authentication email
 
-Set `smtp.host` and `smtp.from` for every installation. The default port is 587 with mandatory STARTTLS. Relays on port 465 typically use `smtp.tls: implicit`. Both modes verify the hostname and certificate chain. For a private CA, mount its public PEM read-only and set `smtp.caPemFile` to that path.
+Set `smtp.host` and `smtp.from` for every installation. The default port is 587 with mandatory STARTTLS. Relays on port 465 typically use `smtp.tls: implicit`. Both modes verify the hostname and certificate chain. For a private relay CA, set `smtp.ca.existingConfigMap` to the public CA ConfigMap and `smtp.ca.key` to its PEM entry (default `ca.pem`). The chart mounts it read-only in Permesi.
 
 Provision the `email-outbox` KV v2 record under the service's configured OpenBao mount before startup. It contains the sealing key ring for links awaiting submission. Read access belongs to Permesi. For authenticated SMTP, set `smtp.credentialSource: openbao` and provision the sibling `smtp` record with the relay username and password. Preserve the ring on restarts and upgrades. See the application's [record shapes and rotation procedure](https://github.com/permesi/permesi/blob/sandbox/openbao/contrib/opentofu/README.md#5-provision-the-mail-key-ring-and-relay-credentials).
+
+This chart requires the durable-SMTP application and its canonical SQL. The previously published 0.6.1 images predate that contract. Use matching candidate images in development, then promote compatible immutable release digests together. The application receives public relay settings as explicit CLI options so an incompatible image fails startup.
 
 This is a breaking configuration change. The outbox persists every accepted mail intent for the SMTP worker. The old delivery-mode selector, inline SMTP credentials and fixed attempt cutoff are obsolete. Temporary failures retry within the original link lifetime. Kubernetes readiness continues to reflect IAM availability during a relay outage.
 

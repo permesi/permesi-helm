@@ -106,6 +106,17 @@ spec:
         - name: permesi
           image: {{ include "permesi.image" .Values.image | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          # Explicit CLI options make an incompatible application image reject this
+          # deployment at startup. Only public settings appear in the pod arguments.
+          args:
+            - {{ printf "--smtp-host=%s" (required "permesi: smtp.host is required" .Values.smtp.host) | quote }}
+            - {{ printf "--smtp-port=%d" (int .Values.smtp.port) | quote }}
+            - {{ printf "--smtp-from=%s" (required "permesi: smtp.from is required" .Values.smtp.from) | quote }}
+            - {{ printf "--smtp-tls=%s" .Values.smtp.tls | quote }}
+            - {{ printf "--smtp-credential-source=%s" .Values.smtp.credentialSource | quote }}
+            {{- if .Values.smtp.ca.existingConfigMap }}
+            - "--smtp-ca-pem-file=/var/run/permesi/smtp-ca/ca.pem"
+            {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
           {{- if not $socketMode }}
@@ -222,20 +233,6 @@ spec:
             - name: PERMESI_CORS_ALLOWED_ORIGINS
               value: {{ .Values.auth.corsAllowedOrigins | quote }}
             {{- end }}
-            - name: PERMESI_SMTP_HOST
-              value: {{ required "permesi: smtp.host is required" .Values.smtp.host | quote }}
-            - name: PERMESI_SMTP_PORT
-              value: {{ .Values.smtp.port | quote }}
-            - name: PERMESI_SMTP_FROM
-              value: {{ required "permesi: smtp.from is required" .Values.smtp.from | quote }}
-            - name: PERMESI_SMTP_TLS
-              value: {{ .Values.smtp.tls | quote }}
-            - name: PERMESI_SMTP_CREDENTIAL_SOURCE
-              value: {{ .Values.smtp.credentialSource | quote }}
-            {{- with .Values.smtp.caPemFile }}
-            - name: PERMESI_SMTP_CA_PEM_FILE
-              value: {{ . | quote }}
-            {{- end }}
             - name: PERMESI_EMAIL_TOKEN_TTL_SECONDS
               value: {{ .Values.auth.emailTokenTtlSeconds | quote }}
             - name: PERMESI_EMAIL_RESEND_COOLDOWN_SECONDS
@@ -265,7 +262,7 @@ spec:
           envFrom:
             {{- toYaml . | nindent 12 }}
           {{- end }}
-          {{- if or $mountTls $agentEnabled $nativeEnabled .Values.extraVolumeMounts }}
+          {{- if or $mountTls $agentEnabled $nativeEnabled .Values.smtp.ca.existingConfigMap .Values.extraVolumeMounts }}
           volumeMounts:
             {{- if $mountTls }}
             - name: tls-bundle
@@ -280,6 +277,11 @@ spec:
             {{- if $nativeEnabled }}
             - name: openbao-native-token
               mountPath: {{ include "permesi.pathDir" .Values.openbao.kubernetes.tokenPath | quote }}
+              readOnly: true
+            {{- end }}
+            {{- if .Values.smtp.ca.existingConfigMap }}
+            - name: smtp-ca
+              mountPath: /var/run/permesi/smtp-ca
               readOnly: true
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
@@ -319,7 +321,7 @@ spec:
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- if or $mountTls $agentEnabled $nativeEnabled .Values.extraVolumes }}
+      {{- if or $mountTls $agentEnabled $nativeEnabled .Values.smtp.ca.existingConfigMap .Values.extraVolumes }}
       volumes:
         {{- if $mountTls }}
         - name: tls-bundle
@@ -367,6 +369,12 @@ spec:
                   audience: {{ .Values.openbao.kubernetes.audience | quote }}
                   expirationSeconds: {{ .Values.openbao.kubernetes.tokenExpirationSeconds }}
             defaultMode: 0400
+        {{- end }}
+        {{- with .Values.smtp.ca.existingConfigMap }}
+        - name: smtp-ca
+          configMap:
+            name: {{ . | quote }}
+            items: [{key: {{ $.Values.smtp.ca.key | quote }}, path: ca.pem}]
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

@@ -153,8 +153,10 @@ smtp:
   from: ""
   tls: starttls
   credentialSource: none
-  # Optional absolute path to a mounted private relay CA.
-  caPemFile: ""
+  # Optional public CA bundle for a private relay.
+  ca:
+    existingConfigMap: ""
+    key: ca.pem
 
 auth:
   frontendBaseUrl: https://permesi.dev

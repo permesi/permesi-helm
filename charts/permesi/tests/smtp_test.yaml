@@ -19,14 +19,25 @@ tests:
   - it: selects OpenBao login and mounts a trusted CA by path
     set:
       smtp.credentialSource: openbao
-      smtp.caPemFile: /trust/relay.pem
+      smtp.ca.existingConfigMap: relay-trust
+      smtp.ca.key: relay.pem
     asserts:
       - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: PERMESI_SMTP_CREDENTIAL_SOURCE, value: openbao}
+          path: spec.template.spec.containers[0].args
+          content: --smtp-credential-source=openbao
       - contains:
-          path: spec.template.spec.containers[0].env
-          content: {name: PERMESI_SMTP_CA_PEM_FILE, value: /trust/relay.pem}
+          path: spec.template.spec.containers[0].args
+          content: --smtp-ca-pem-file=/var/run/permesi/smtp-ca/ca.pem
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: smtp-ca
+            configMap:
+              name: relay-trust
+              items: [{key: relay.pem, path: ca.pem}]
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: smtp-ca, mountPath: /var/run/permesi/smtp-ca, readOnly: true}
   - it: rejects raw relay credentials through extraEnv
     set:
       extraEnv:

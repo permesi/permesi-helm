@@ -128,6 +128,12 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: private capture relay with verified STARTTLS
+  - it: requires the CA issued to this capture fixture
+    set:
+      permesi.smtp.ca.existingConfigMap: unrelated-ca
+    asserts:
+      - failedTemplate:
+          errorPattern: private capture relay with verified STARTTLS
   - it: requires restricted signup in quickstart
     set:
       permesi.extraEnv:

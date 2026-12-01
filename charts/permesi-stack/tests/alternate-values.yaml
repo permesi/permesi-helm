@@ -59,17 +59,8 @@ permesi:
     from: fixture@example.test
     tls: starttls
     credentialSource: none
-    caPemFile: /var/run/permesi/quickstart-ca/ca.pem
-  extraVolumes:
-    - name: smtp-ca
-      configMap:
-        name: atlas-quickstart-public-ca
-        items:
-          - {key: ca.pem, path: ca.pem}
-  extraVolumeMounts:
-    - name: smtp-ca
-      mountPath: /var/run/permesi/quickstart-ca
-      readOnly: true
+    ca:
+      existingConfigMap: atlas-quickstart-public-ca
   auth:
     frontendBaseUrl: https://localhost:7443
     corsAllowedOrigins: https://localhost:7443

@@ -333,9 +333,23 @@
             "openbao"
           ]
         },
-        "caPemFile": {
-          "type": "string",
-          "pattern": "^($|/[^\\r\\n]+$)"
+        "ca": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "existingConfigMap",
+            "key"
+          ],
+          "properties": {
+            "existingConfigMap": {
+              "type": "string"
+            },
+            "key": {
+              "type": "string",
+              "minLength": 1,
+              "pattern": "^[A-Za-z0-9._-]+$"
+            }
+          }
         }
       }
     },

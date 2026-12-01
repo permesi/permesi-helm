@@ -319,14 +319,8 @@ smtp:
   from: "fixture@example.test"
   tls: starttls
   credentialSource: none
-  caPemFile: /var/run/permesi/quickstart-ca/ca.pem
-extraVolumes:
-  - name: quickstart-smtp-ca
-    configMap:
-      name: "${QS_FULLNAME}-public-ca"
-      items: [{key: ca.pem, path: ca.pem}]
-extraVolumeMounts:
-  - {name: quickstart-smtp-ca, mountPath: /var/run/permesi/quickstart-ca, readOnly: true}
+  ca:
+    existingConfigMap: "${QS_FULLNAME}-public-ca"
 extraEnv:
   - {name: PERMESI_PASSWORD_RESET_ENABLED, value: "true"}
   - {name: PERMESI_SIGNUP_MODE, value: "restricted"}

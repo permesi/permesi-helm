@@ -94,7 +94,7 @@
 {{- $p := .Values.permesi -}}
 {{- $w := .Values.web -}}
 {{- $relay := printf "%s-mailpit" (include "quickstart.fullname" $qc) -}}
-{{- if or (ne $p.smtp.host $relay) (ne (int $p.smtp.port) 1025) (ne $p.smtp.tls "starttls") (ne $p.smtp.credentialSource "none") (ne $p.smtp.from "fixture@example.test") (ne $p.smtp.caPemFile "/var/run/permesi/quickstart-ca/ca.pem") -}}
+{{- if or (ne $p.smtp.host $relay) (ne (int $p.smtp.port) 1025) (ne $p.smtp.tls "starttls") (ne $p.smtp.credentialSource "none") (ne $p.smtp.from "fixture@example.test") (ne $p.smtp.ca.existingConfigMap (printf "%s-public-ca" (include "quickstart.fullname" $qc))) (ne $p.smtp.ca.key "ca.pem") -}}
 {{- fail "permesi-stack: quickstart mail must use its private capture relay with verified STARTTLS" -}}
 {{- end -}}
 {{- if or $w.ingress.enabled (ne $w.service.type "ClusterIP") $w.runtimeConfig.existingConfigMap $w.extraEnvFrom -}}

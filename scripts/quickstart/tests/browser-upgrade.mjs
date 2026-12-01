@@ -1,5 +1,5 @@
 // Real browser upgrade qualification. The parent supplies the mailbox link over
-// stdin and upgrades images after the baseline-ready event. Tokens, TOTP secrets,
+// stdin and restarts the candidate after the baseline-ready event. Tokens, TOTP secrets,
 // recovery codes and authenticator private keys never leave process memory.
 import { spawn } from 'node:child_process';
 import { createHmac, randomBytes } from 'node:crypto';
@@ -36,11 +36,15 @@ async function main() {
   await new Promise((resolve, reject) => { websocket.onopen = resolve; websocket.onerror = reject; });
   let identifier = 0;
   const diagnostics = [];
+  const verifyStatuses = [];
   const pending = new Map();
   websocket.onmessage = ({ data }) => {
     const message = JSON.parse(data);
     if (message.method === 'Network.loadingFailed')
       diagnostics.push({ type: message.params.type, error: message.params.errorText });
+    if (message.method === 'Network.responseReceived' &&
+        message.params.response.url === origin + '/v1/auth/verify-email')
+      verifyStatuses.push(message.params.response.status);
     if (message.method === 'Network.responseReceived')
       diagnostics.push({ type: message.params.type, status: message.params.response.status,
         mime: message.params.response.mimeType });
@@ -62,10 +66,10 @@ async function main() {
     if (reply.exceptionDetails) throw new Error('browser evaluation failed');
     return reply.result.value;
   };
-  const wait = async (expression, label, timeout = 45000) => {
+  const wait = async (expression, label, timeout = 45000, gesture = false) => {
     const deadline = Date.now() + timeout;
     while (Date.now() < deadline) {
-      try { const result = await evaluate(expression); if (result) return result; } catch {}
+      try { const result = await evaluate(expression, gesture); if (result) return result; } catch {}
       await sleep(200);
     }
     const state = await evaluate(`({path: location.pathname, title: document.title,
@@ -78,8 +82,7 @@ async function main() {
   };
   const click = async text => {
     const predicate = `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === ${JSON.stringify(text)} && !b.disabled)`;
-    await wait(`Boolean(${predicate})`, 'button ' + text);
-    await evaluate(`(${predicate}).click()`, true);
+    await wait(`(() => { const b = ${predicate}; if (!b) return false; b.click(); return true; })()`, 'button ' + text, 45000, true);
   };
   const fill = (selector, value) => evaluate(`(() => {
     const element = Array.from(document.querySelectorAll(${JSON.stringify(selector)})).at(-1);
@@ -132,8 +135,24 @@ async function main() {
   await wait(`document.body.innerText.includes('Check your email to verify your account.')`, 'real OPAQUE signup');
   event('account-created', { email });
   const verification = await receive();
-  await navigate(verification.verifyUrl);
+  const link = new URL(verification.verifyUrl);
+  if (link.origin !== origin || link.pathname !== '/verify-email' || link.search ||
+      !/^#token=[A-Za-z0-9_-]{43}$/.test(link.hash))
+    throw new Error('mailbox returned an unexpected verification link');
+  const registration = await call('Network.getCookies', { urls: [origin] });
+  if (!registration.cookies.some(c => c.name === 'permesi_signup' && c.secure && c.httpOnly))
+    throw new Error('secure signup browser binding missing');
+  await navigate(link.href);
+  await wait(`!location.hash && [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Verify email')`, 'verification confirmation');
+  if (verifyStatuses.length !== 0) throw new Error('verification was submitted before confirmation');
+  await click('Verify email');
   await wait(`document.body.innerText.includes('Email verified. You can sign in now.')`, 'mailbox verification');
+  if (verifyStatuses.join(',') !== '204') throw new Error('original signup verification failed');
+  await navigate('/login');
+  await navigate(link.href);
+  await click('Verify email');
+  for (let i = 0; i < 100 && verifyStatuses.length < 2; i++) await sleep(100);
+  if (verifyStatuses.join(',') !== '204,400') throw new Error('verification replay was not rejected');
   await passwordLogin();
   if (!await evaluate(`location.pathname.endsWith('/mfa/setup')`))
     await navigate('/console/mfa/setup');
@@ -151,7 +170,7 @@ async function main() {
   const baseline = await call('WebAuthn.getCredentials', { authenticatorId });
   if (baseline.credentials.length !== 1) throw new Error('baseline passkey was not registered');
   if (!passwordOnly && !baseline.credentials[0].isResidentCredential)
-    throw new Error('published baseline registered a nonresident credential; discoverable passkey upgrade qualification is blocked');
+    throw new Error('candidate registered a nonresident credential; discoverable passkey upgrade qualification is blocked');
   const credentialId = baseline.credentials[0].credentialId;
   const cookies = await call('Network.getCookies', { urls: [origin] });
   if (!cookies.cookies.some(cookie => cookie.httpOnly && cookie.secure && cookie.sameSite === 'Lax'))

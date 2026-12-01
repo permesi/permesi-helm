@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Upgrade published images to candidate images with real browser credentials.
+"""Verify the candidate chart upgrade and workload restart with real browser credentials.
 
 Owns an absent qv-browser-* namespace and rootless Podman test containers. A
-loopback-only TLS edge verifies backend certificates; Chromium trusts the public
+quickstart frontend serves its actual HTTPS origin; Chromium trusts the public
 test CA in its disposable container, with no host trust or cookie-policy changes.
 Mailbox links and private material stay in memory or private temporary files.
 """
@@ -14,7 +14,6 @@ from pathlib import Path
 import re
 import selectors
 import shutil
-import socket
 import subprocess
 import tempfile
 import uuid
@@ -61,133 +60,86 @@ def main():
     helper = "permesi-quickstart"
     root = k + ["exec", "-i", "deploy/" + helper + "-openbao", "-c", "openbao", "--", "bao"]
     revision = run(["git", "-C", str(args.app_source), "rev-parse", "HEAD"])
-    baseline = json.loads((QUICKSTART / "lock.json").read_text())["images"]
-    candidate = json.loads((args.fixture / "scripts/quickstart/lock.json").read_text())["images"]
+    lock = json.loads((args.fixture / "scripts/quickstart/lock.json").read_text())
+    require(revision == lock["appRevision"] and not run(["git", "-C", str(args.app_source), "status", "--porcelain", "--", "db/sql"]),
+            "candidate SQL matches the qualified application revision")
+    candidate = lock["images"]
     unique = uuid.uuid4().hex[:10]
-    edge_name = "permesi-edge-" + unique
     browser_name = "permesi-browser-" + unique
     browser = None
     forwards = {}
-    port = socket.socket()
-    port.bind(("127.0.0.1", 0))
-    browser_port = port.getsockname()[1]
-    origin = f"https://localhost:{browser_port}"
+    origin = runtime.MAIL["ORIGIN"]
+
+    def browser_forwards():
+        # The two public origins are compiled/configured for these ports. The
+        # kubectl children own their binds and fail if either port is occupied.
+        for name, service, remote, local in (("frontend", helper + "-frontend", 7443, 7443),
+                                            ("genesis", "permesi-genesis", 8080, 9443)):
+            forwards[name] = runtime.PortForward(k, "svc/" + service, remote, local_port=local)
 
     def sql(query):
         return run(k + ["exec", helper + "-postgresql-0", "-c", "postgresql", "--",
                         "psql", "-X", "-U", "postgres", "-d", "permesi", "-tAc", query])
 
-    def deployed_images(expected):
+    def deployed_pods():
         pods = json.loads(run(k + ["get", "pods", "-o", "json"]))["items"]
-        counts = {service: 0 for service in ("permesi", "genesis", "web")}
+        observed = {service: set() for service in ("permesi", "genesis", "web")}
         for pod in pods:
             if pod["metadata"].get("deletionTimestamp"):
                 continue
             for container in pod["spec"]["containers"]:
                 service = container["name"]
-                if service not in counts:
+                if service not in observed:
                     continue
-                identity = expected[service]
+                identity = candidate[service]
                 wanted = identity["repository"] + "@" + identity["digest"]
                 status = next(s for s in pod["status"]["containerStatuses"] if s["name"] == service)
                 require(container["image"] == wanted and identity["digest"] in status["imageID"] and status["ready"],
                         service + ": running image ID matches selected manifest")
-                counts[service] += 1
-        require(all(count == 2 for count in counts.values()), "two active replicas use each selected image")
+                observed[service].add(pod["metadata"]["uid"])
+        require(all(len(pods) == 2 for pods in observed.values()), "two active replicas use each candidate image")
+        return observed
 
     run(k + ["create", "namespace", args.namespace])
     try:
         run(k + ["label", "namespace", args.namespace, "pod-security.kubernetes.io/enforce=restricted"])
-        files = sorted((args.app_source / "db/sql").glob("*.sql"))
-        run(k + ["create", "configmap", "qualification-sql"] + ["--from-file=" + str(file) for file in files])
+        sql_maps = []
+        for index, path in enumerate(sorted((args.app_source / "db/sql").glob("*.sql"))):
+            require(path.is_file() and not path.is_symlink() and path.stat().st_size < 524288,
+                    "canonical SQL file fits the bootstrap ConfigMap")
+            name = "qualification-sql-" + str(index)
+            run(k + ["create", "configmap", name, "--from-file=" + str(path)])
+            sql_maps.append(name)
+        require(bool(sql_maps), "candidate SQL is present")
         with tempfile.TemporaryDirectory(prefix="browser-upgrade-") as directory:
             directory = Path(directory)
             public = directory / "public"
             public.mkdir()
-            run(["bash", str(QUICKSTART / "install.sh"), "--context", args.context,
-                 "--namespace", args.namespace, "--release", "permesi", "--deps-only",
-                 "--acknowledge-development", "--app-source", str(args.app_source)])
-            profile = yaml.safe_load((args.fixture / "charts/permesi-stack/examples/quickstart.yaml").read_text())
-            # The embedded quickstart intentionally fixes its browser endpoints.
-            # Use the supported external-dependency umbrella mode for this TLS edge.
-            profile["quickstart"]["enabled"] = False
-            for service, name in (("permesi", "permesi"), ("genesis", "permesi-genesis")):
-                component = profile[service]
-                component["database"]["dsn"]["value"] = f"postgres://placeholder@{helper}-postgresql.{args.namespace}.svc:5432/{service}?sslmode=disable"
-                agent = component["openbao"]["agent"]
-                agent["address"] = f"http://{helper}-openbao.{args.namespace}.svc:8200"
-                agent["pki"]["commonName"] = f"{name}.{args.namespace}.svc.cluster.local"
-                agent["pki"]["dnsNames"] = [name, f"{name}.{args.namespace}", f"{name}.{args.namespace}.svc",
-                    f"{name}.{args.namespace}.svc.cluster.local", "api.localhost" if service == "permesi" else "genesis.localhost"]
-            profile["permesi"]["auth"]["frontendBaseUrl"] = origin
-            profile["permesi"]["auth"]["corsAllowedOrigins"] = origin
-            profile["web"]["runtimeConfig"]["apiBaseUrl"] = origin
-            profile["web"]["runtimeConfig"]["tokenBaseUrl"] = origin + "/genesis"
+            charts = args.fixture / "charts"
+            profile = yaml.safe_load((charts / "permesi-stack/examples/quickstart.yaml").read_text()
+                                     .replace(".permesi-quickstart", "." + args.namespace))
             profile["quickstart"]["bootstrap"]["schema"] = {
-                "sourceUrl": "", "sha256": "", "revision": revision,
-                "existingConfigMaps": ["qualification-sql"]}
+                "sourceUrl": "", "sha256": "", "revision": revision, "existingConfigMaps": sql_maps}
+            for service in ("permesi", "genesis", "web"):
+                image = candidate[service]
+                profile[service]["image"] = {**image, "pullPolicy": "Never" if image["repository"].startswith("localhost/") else "IfNotPresent"}
             values_path = directory / "values.json"
-            archives = directory / "packages"
-            archives.mkdir()
-            for chart in ("permesi", "genesis", "web", "permesi-stack"):
-                run(["helm", "package", str(args.fixture / "charts" / chart), "-d", str(archives)])
-            package = next(archives.glob("permesi-stack-*.tgz"))
-
-            def install(images):
-                for service in ("permesi", "genesis", "web"):
-                    profile[service]["image"] = {**images[service],
-                        "pullPolicy": "Never" if images is candidate else "IfNotPresent"}
-                values_path.write_text(json.dumps(profile))
-                run(h + ["upgrade", "--install", "permesi", str(package), "--reset-values",
-                         "-f", str(values_path), "--wait", "--wait-for-jobs", "--timeout", "600s"])
-
-            install(baseline)
-            deployed_images(baseline)
-            require(True, "packaged umbrella runs published baseline applications with exact current SQL")
-            ca = run(root + ["read", "-field=certificate", "pki-root/cert/ca"]) + "\n"
-            (public / "root.pem").write_text(ca)
-            run(root + ["write", "pki-int/roles/qualification-web", "allowed_domains=localhost",
-                        "allow_bare_domains=true", "allow_subdomains=false", "allow_localhost=true", "max_ttl=1h"])
-            certificate = json.loads(run(root + ["write", "-format=json", "pki-int/issue/qualification-web",
-                                                 "common_name=localhost", "ttl=30m"]))["data"]
-            key = directory / "edge-key.pem"
-            key.write_text(certificate["private_key"])
-            key.chmod(0o600)
-            (directory / "edge-chain.pem").write_text("\n".join([certificate["certificate"], *certificate["ca_chain"]]))
-            del certificate
-            (directory / "root.pem").write_text(ca)
-            for service, name in (("permesi", "permesi"), ("genesis", "permesi-genesis"), ("web", "permesi-web")):
-                forwards[service] = runtime.PortForward(k, "svc/" + name)
-            nginx = f'''pid /tmp/nginx.pid;
-events {{}}
-http {{
-  access_log off;
-  server {{
-    listen 127.0.0.1:{browser_port} ssl;
-    ssl_certificate /qualification/edge-chain.pem;
-    ssl_certificate_key /qualification/edge-key.pem;
-    proxy_ssl_trusted_certificate /qualification/root.pem;
-    proxy_ssl_verify on;
-    proxy_ssl_verify_depth 3;
-    proxy_ssl_server_name on;
-    location /v1/ {{
-      proxy_set_header Host api.localhost;
-      proxy_ssl_name api.localhost;
-      proxy_pass https://127.0.0.1:{forwards['permesi'].port};
-    }}
-    location /genesis/ {{
-      proxy_set_header Host genesis.localhost;
-      proxy_ssl_name genesis.localhost;
-      proxy_pass https://127.0.0.1:{forwards['genesis'].port}/;
-    }}
-    location / {{ proxy_pass http://127.0.0.1:{forwards['web'].port}; }}
-  }}
-}}'''
-            (directory / "nginx.conf").write_text(nginx)
-            port.close()
-            run(["podman", "run", "-d", "--name", edge_name, "--network", "host", "--user", "0",
-                 "-v", f"{directory}:/qualification:ro", "-v", f"{directory}/nginx.conf:/etc/nginx/nginx.conf:ro",
-                 "docker.io/nginxinc/nginx-unprivileged:stable-alpine"])
+            values_path.write_text(json.dumps(profile))
+            run(["helm", "dependency", "build", str(charts / "permesi-stack")])
+            run(["helm", "package", str(charts / "permesi-stack"), "-d", str(directory)])
+            package = next(directory.glob("permesi-stack-*.tgz"))
+            install = h + ["upgrade", "--install", "permesi", str(package), "--reset-values",
+                           "-f", str(values_path), "--wait", "--wait-for-jobs", "--timeout", "600s"]
+            run(install)
+            initial_pods = deployed_pods()
+            # This disposable installation publishes only its own Genesis public verification key.
+            metadata = json.loads(run(root + ["read", "-format=json", "transit/genesis/keys/genesis-signing"]))["data"]
+            require(metadata["type"] == "ed25519", "the fixture owns the Ed25519 admission signer")
+            authority = {"minimum_version": 1, "keys": {"1": metadata["keys"]["1"]["public_key"]}}
+            run(root + ["kv", "put", "-mount=secret/permesi", "-cas=0", "admission-authority", "-"],
+                input=json.dumps(authority))
+            (public / "root.pem").write_text(run(root + ["read", "-field=certificate", "pki-root/cert/ca"]) + "\n")
+            browser_forwards()
             run(["curl", "--noproxy", "*", "--retry", "10", "--retry-connrefused", "--retry-delay", "1",
                  "--cacert", str(public / "root.pem"), "-fsS", origin + "/config.js"])
             shutil.copyfile(QUICKSTART / "tests/browser-upgrade.mjs", public / "browser-upgrade.mjs")
@@ -207,34 +159,41 @@ http {{
                     require(bool(selector.select(180)), "browser stage completed within its deadline")
                 line = browser.stdout.readline()
                 if not line:
-                    raise RuntimeError("browser qualification stopped: " + browser.stderr.read().strip())
+                    raise RuntimeError("Browser exited before the expected stage; private output withheld")
                 return json.loads(line)
 
             account = message()
             email = account.get("email", "")
             require(account.get("event") == "account-created" and bool(re.fullmatch(r"browser-[a-f0-9]+@example.test", email)),
-                    "real browser performed OPAQUE signup against baseline images")
-            payload = json.loads(sql("SELECT payload_json FROM email_outbox WHERE to_email='" + email + "' ORDER BY created_at DESC LIMIT 1"))
-            browser.stdin.write(json.dumps({"verifyUrl": payload["verify_url"]}) + "\n")
-            browser.stdin.flush()
-            del payload
-            require(message().get("event") == "baseline-ready", "baseline mailbox, password, MFA and stored passkey flows succeed")
+                    "real browser performed OPAQUE signup against the candidate images")
+            capture = runtime.PortForward(k, "deploy/" + helper + "-mailpit", 8025)
+            try:
+                link = runtime.MAIL["captured_link"](capture.port, email)
+                browser.stdin.write(json.dumps({"verifyUrl": link}) + "\n")
+                browser.stdin.flush()
+            finally:
+                capture.close()
+            require(message().get("event") == "baseline-ready", "captured mail, password, MFA and stored passkey flows succeed")
             record_query = ("SELECT md5(u.opaque_registration_record::text || string_agg(p.credential_id::text || p.passkey_data::text,',' ORDER BY p.credential_id)),count(*) "
                             "FROM users u JOIN passkeys p ON p.user_id=u.id WHERE u.email='" + email + "' GROUP BY u.id")
             before = sql(record_query)
             require(before.endswith("|1"), "baseline contains exactly one persisted browser passkey")
-            install(candidate)
-            deployed_images(candidate)
-            require(sql(record_query) == before, "image upgrade preserves OPAQUE and passkey records byte-for-byte")
-            # kubectl forwards attach to a specific pod even when targeting a
-            # Service. Reconnect after rollout while keeping the browser origin.
-            old_ports = {service: forward.port for service, forward in forwards.items()}
-            for service, name in (("permesi", "permesi"), ("genesis", "permesi-genesis"), ("web", "permesi-web")):
-                forwards[service].close()
-                forwards[service] = runtime.PortForward(k, "svc/" + name)
-                nginx = nginx.replace(f"127.0.0.1:{old_ports[service]}", f"127.0.0.1:{forwards[service].port}")
-            (directory / "nginx.conf").write_text(nginx)
-            run(["podman", "restart", edge_name])
+            previous_revision = json.loads(run(h + ["status", "permesi", "-o", "json"]))["version"]
+            for forward in forwards.values():
+                forward.close()
+            forwards.clear()
+            run(install)
+            require(json.loads(run(h + ["status", "permesi", "-o", "json"]))["version"] == previous_revision + 1,
+                    "the same candidate chart completed a new Helm revision")
+            workloads = ["deploy/permesi", "deploy/permesi-genesis", "deploy/permesi-web"]
+            run(k + ["rollout", "restart", *workloads])
+            for deployment in workloads:
+                run(k + ["rollout", "status", deployment, "--timeout=180s"])
+            replacement = deployed_pods()
+            require(all(replacement[service].isdisjoint(pods) for service, pods in initial_pods.items()),
+                    "every application replica was replaced with the qualified candidate")
+            require(sql(record_query) == before, "Helm upgrade and restart preserve OPAQUE and passkey records byte-for-byte")
+            browser_forwards()
             run(["curl", "--noproxy", "*", "--retry", "10", "--retry-all-errors", "--retry-delay", "1",
                  "--cacert", str(public / "root.pem"), "-fsS", origin + "/login"])
             browser.stdin.write('{"upgraded":true}\n')
@@ -246,9 +205,7 @@ http {{
                 require(message().get("event") == "passkey-upgrade-passed", "existing browser passkey authenticates after image upgrade")
             require(browser.wait(timeout=15) == 0, "browser upgrade qualification exits successfully")
     finally:
-        port.close()
-        for container in (browser_name, edge_name):
-            run(["podman", "rm", "-f", "--ignore", container])
+        run(["podman", "rm", "-f", "--ignore", browser_name])
         if browser:
             browser.wait(timeout=15)
         for forward in forwards.values():

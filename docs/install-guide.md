@@ -145,7 +145,7 @@ bash scripts/quickstart/connect.sh --context kind-permesi-helm-test \
 ```
 
 `connect.sh` stays in the foreground and stops its own forwards on Ctrl-C:
-- web `http://localhost:8080`;
+- web `https://localhost:7443`;
 - API `https://api.localhost:8443`;
 - Genesis `https://genesis.localhost:9443`.
 
@@ -159,8 +159,7 @@ curl --cacert quickstart-ca.pem --resolve genesis.localhost:9443:127.0.0.1 \
 ```
 
 The quickstart uses test client `00000000-0000-0000-0000-000000000000`,
-OPAQUE server ID `api.localhost`, allowed dev domain `example.test`, and outbox
-email (no SMTP delivery). `verify.sh --exercise-lifecycle` mutates only this dev
+OPAQUE server ID `api.localhost`, allowed dev domain `example.test`, and a private capture-only SMTP relay. The verifier checks the captured signup message, its browser binding, and single-use redemption. `verify.sh --exercise-lifecycle` mutates only this dev
 installation: wrong-claim negatives, leaf rotation, Agent restart, application DB
 lease revocation/recovery, backend replacement and scaling. Use a short PKI TTL
 at install for that run. The corrected verifier tracks each exact issued
@@ -237,13 +236,7 @@ lease, and native token revocation with fail-closed application restart.
 `scripts/quickstart/tests/real-browser-upgrade.py` accepts an explicit context,
 absent `qv-browser-*` namespace, application source and generated `--fixture`.
 It requires the application's Chromium/Node/NSS browser-runner image, selectable
-with `--browser-image`. It packages the umbrella with external disposable helper
-dependencies, imports only the public test CA into a disposable browser container,
-and uses a loopback TLS edge that verifies backend TLS. Real signup, mailbox
-verification, OPAQUE login, MFA and passkey creation run on published baseline
-images; candidate upgrade must preserve persisted records and allow the existing
-password and passkey to authenticate. The fixed embedded-quickstart profile and
-its validation remain unchanged. These runners remove only their owned releases,
+with `--browser-image`. It packages the candidate chart and imports the public test CA into a disposable browser container. The chart's HTTPS frontend serves the web UI and proxies API traffic over verified TLS. A real browser signs up through the private capture relay, logs in, enrolls MFA and creates a passkey. Reapplying the chart and replacing both replicas of all three services must preserve the records and allow the same password and passkey to authenticate. These runners remove only their owned releases,
 namespaces and test containers.
 
 Qualification on 2026-10-26 used application sandbox commit
@@ -1300,13 +1293,12 @@ web:
 - `permesi.auth.frontendBaseUrl` and `corsAllowedOrigins` must match the console
   origin.
 
-### 5.3 Provisioned Genesis client and email mode
+### 5.3 Provision the Genesis client and mail delivery
 
 - Provision a Genesis client; the seed client
   `00000000-0000-0000-0000-000000000000` is a **test-only** fixture, never
   production onboarding.
-- Email: `PERMESI_EMAIL_DELIVERY=smtp` (via `extraEnv`) delivers through a relay;
-  the default `outbox` mode only queues rows. Production needs a real SMTP relay.
+- Configure `permesi.smtp.host`, `port`, `from` and `tls` for your relay. Before startup, provision the OpenBao `email-outbox` key ring and grant Permesi read access. For authenticated submission, set `credentialSource: openbao` and provision the `smtp` login record. The [Permesi chart](../charts/permesi/README.md#smtp-and-authentication-email) documents required inputs and rotation.
 
 ---
 

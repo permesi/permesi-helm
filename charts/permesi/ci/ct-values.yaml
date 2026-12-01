@@ -1,2 +1,5 @@
 ---
 replicaCount: 0
+smtp:
+  host: mail.example.test
+  from: signup@example.test

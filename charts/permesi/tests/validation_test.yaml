@@ -4,6 +4,8 @@ release:
   namespace: permesi
 templates:
   - deployment.yaml
+values:
+  - published-values.yaml
 tests:
   - it: fails when OpenBao AppRole secrets diverge under ESO
     set:

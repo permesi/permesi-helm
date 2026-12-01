@@ -64,12 +64,29 @@ permesi:
   admission:
     issuer: https://genesis.localhost:9443
     audience: permesi
+  smtp:
+    host: permesi-quickstart-mailpit
+    port: 1025
+    from: fixture@example.test
+    tls: starttls
+    credentialSource: none
+    caPemFile: /var/run/permesi/quickstart-ca/ca.pem
+  extraVolumes:
+    - name: smtp-ca
+      configMap:
+        name: permesi-quickstart-public-ca
+        items:
+          - {key: ca.pem, path: ca.pem}
+  extraVolumeMounts:
+    - name: smtp-ca
+      mountPath: /var/run/permesi/quickstart-ca
+      readOnly: true
   auth:
-    frontendBaseUrl: http://localhost:8080
-    corsAllowedOrigins: http://localhost:8080
+    frontendBaseUrl: https://localhost:7443
+    corsAllowedOrigins: https://localhost:7443
     opaqueServerId: api.localhost
   extraEnv:
-    - {name: PERMESI_EMAIL_DELIVERY, value: outbox}
+    - {name: PERMESI_PASSWORD_RESET_ENABLED, value: "true"}
     - {name: PERMESI_SIGNUP_MODE, value: restricted}
     - {name: PERMESI_SIGNUP_ALLOWED_DOMAINS, value: example.test}
     - {name: PERMESI_SIGNUP_DEVELOPMENT_DOMAINS, value: example.test}
@@ -109,7 +126,7 @@ genesis:
 web:
   enabled: true
   runtimeConfig:
-    apiBaseUrl: https://api.localhost:8443
+    apiBaseUrl: https://localhost:7443
     tokenBaseUrl: https://genesis.localhost:9443
     clientId: 00000000-0000-0000-0000-000000000000
     opaqueServerId: api.localhost

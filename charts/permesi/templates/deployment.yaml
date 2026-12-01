@@ -222,6 +222,20 @@ spec:
             - name: PERMESI_CORS_ALLOWED_ORIGINS
               value: {{ .Values.auth.corsAllowedOrigins | quote }}
             {{- end }}
+            - name: PERMESI_SMTP_HOST
+              value: {{ required "permesi: smtp.host is required" .Values.smtp.host | quote }}
+            - name: PERMESI_SMTP_PORT
+              value: {{ .Values.smtp.port | quote }}
+            - name: PERMESI_SMTP_FROM
+              value: {{ required "permesi: smtp.from is required" .Values.smtp.from | quote }}
+            - name: PERMESI_SMTP_TLS
+              value: {{ .Values.smtp.tls | quote }}
+            - name: PERMESI_SMTP_CREDENTIAL_SOURCE
+              value: {{ .Values.smtp.credentialSource | quote }}
+            {{- with .Values.smtp.caPemFile }}
+            - name: PERMESI_SMTP_CA_PEM_FILE
+              value: {{ . | quote }}
+            {{- end }}
             - name: PERMESI_EMAIL_TOKEN_TTL_SECONDS
               value: {{ .Values.auth.emailTokenTtlSeconds | quote }}
             - name: PERMESI_EMAIL_RESEND_COOLDOWN_SECONDS
@@ -232,8 +246,6 @@ spec:
               value: {{ .Values.auth.emailOutboxPollSeconds | quote }}
             - name: PERMESI_EMAIL_OUTBOX_BATCH_SIZE
               value: {{ .Values.auth.emailOutboxBatchSize | quote }}
-            - name: PERMESI_EMAIL_OUTBOX_MAX_ATTEMPTS
-              value: {{ .Values.auth.emailOutboxMaxAttempts | quote }}
             - name: PERMESI_EMAIL_OUTBOX_BACKOFF_BASE_SECONDS
               value: {{ .Values.auth.emailOutboxBackoffBaseSeconds | quote }}
             - name: PERMESI_EMAIL_OUTBOX_BACKOFF_MAX_SECONDS

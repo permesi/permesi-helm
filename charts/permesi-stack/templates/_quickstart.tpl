@@ -81,9 +81,9 @@
 {{- fail "permesi-stack: quickstart Genesis issuer/audience must match Permesi admission" -}}
 {{- end -}}
 {{- else -}}
-{{- range $key, $expected := dict "PERMESI_EMAIL_DELIVERY" "outbox" "PERMESI_SIGNUP_MODE" "restricted" "PERMESI_SIGNUP_ALLOWED_DOMAINS" "example.test" "PERMESI_SIGNUP_DEVELOPMENT_DOMAINS" "example.test" -}}
+{{- range $key, $expected := dict "PERMESI_SIGNUP_MODE" "restricted" "PERMESI_SIGNUP_ALLOWED_DOMAINS" "example.test" "PERMESI_SIGNUP_DEVELOPMENT_DOMAINS" "example.test" -}}
 {{- if ne (get $env $key) $expected -}}
-{{- fail "permesi-stack: quickstart requires outbox-only delivery and restricted example.test development signup" -}}
+{{- fail "permesi-stack: quickstart requires restricted example.test development signup" -}}
 {{- end -}}
 {{- end -}}
 {{- if or (ne $v.openbao.kvMount "secret/permesi") (ne $v.openbao.kvPath "config") -}}
@@ -93,10 +93,14 @@
 {{- end -}}
 {{- $p := .Values.permesi -}}
 {{- $w := .Values.web -}}
+{{- $relay := printf "%s-mailpit" (include "quickstart.fullname" $qc) -}}
+{{- if or (ne $p.smtp.host $relay) (ne (int $p.smtp.port) 1025) (ne $p.smtp.tls "starttls") (ne $p.smtp.credentialSource "none") (ne $p.smtp.from "fixture@example.test") (ne $p.smtp.caPemFile "/var/run/permesi/quickstart-ca/ca.pem") -}}
+{{- fail "permesi-stack: quickstart mail must use its private capture relay with verified STARTTLS" -}}
+{{- end -}}
 {{- if or $w.ingress.enabled (ne $w.service.type "ClusterIP") $w.runtimeConfig.existingConfigMap $w.extraEnvFrom -}}
 {{- fail "permesi-stack: quickstart web requires managed runtimeConfig and internal ClusterIP, no ingress" -}}
 {{- end -}}
-{{- if or (ne $w.runtimeConfig.apiBaseUrl "https://api.localhost:8443") (ne $w.runtimeConfig.tokenBaseUrl "https://genesis.localhost:9443") (ne $w.runtimeConfig.clientId "00000000-0000-0000-0000-000000000000") (ne $w.runtimeConfig.opaqueServerId "api.localhost") (not (or (eq $p.auth.frontendBaseUrl "http://localhost:8080") (and .Values.quickstart.qualificationObservations (eq $p.auth.frontendBaseUrl "https://api.localhost:8443")))) (ne $p.auth.corsAllowedOrigins "http://localhost:8080") (ne $p.auth.opaqueServerId $w.runtimeConfig.opaqueServerId) (ne $p.admission.issuer $w.runtimeConfig.tokenBaseUrl) (eq $p.admission.audience "") -}}
+{{- if or (ne $w.runtimeConfig.apiBaseUrl "https://localhost:7443") (ne $w.runtimeConfig.tokenBaseUrl "https://genesis.localhost:9443") (ne $w.runtimeConfig.clientId "00000000-0000-0000-0000-000000000000") (ne $w.runtimeConfig.opaqueServerId "api.localhost") (ne $p.auth.frontendBaseUrl "https://localhost:7443") (ne $p.auth.corsAllowedOrigins "https://localhost:7443") (ne $p.auth.opaqueServerId $w.runtimeConfig.opaqueServerId) (ne $p.admission.issuer $w.runtimeConfig.tokenBaseUrl) (eq $p.admission.audience "") -}}
 {{- fail "permesi-stack: quickstart frontend/admission settings must match the seeded development client and localhost profile" -}}
 {{- end -}}
 {{- end -}}

@@ -140,6 +140,9 @@ false
 {{- fail "OpenBao workloads require pinned application and OpenBao Agent images" -}}
 {{- end -}}
 {{- range $e := .Values.extraEnv -}}
+{{- if has $e.name (list "PERMESI_SMTP_HOST" "PERMESI_SMTP_PORT" "PERMESI_SMTP_FROM" "PERMESI_SMTP_TLS" "PERMESI_SMTP_CREDENTIAL_SOURCE" "PERMESI_SMTP_CA_PEM_FILE" "PERMESI_SMTP_ALLOW_LOCAL_PLAINTEXT" "PERMESI_SMTP_USERNAME" "PERMESI_SMTP_PASSWORD" "PERMESI_EMAIL_DELIVERY" "PERMESI_EMAIL_OUTBOX_MAX_ATTEMPTS") -}}
+{{- fail "permesi: configure the relay in smtp values and keep relay credentials in OpenBao" -}}
+{{- end -}}
 {{- $name := toString $e.name -}}
 {{- /* Managed names only: PERMESI_ADMISSION_REFRESH_SECONDS and _MAX_AGE_SECONDS stay tunable here. */ -}}
 {{- if or (hasPrefix "PERMESI_OPENBAO_" $name) (hasPrefix "GENESIS_OPENBAO_" $name) (has $name (list "PERMESI_ADMISSION_ISS" "PERMESI_ADMISSION_AUD")) -}}

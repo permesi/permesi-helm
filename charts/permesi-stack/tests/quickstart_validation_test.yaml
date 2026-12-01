@@ -122,16 +122,19 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: seeded development client and localhost profile
-  - it: rejects SMTP or unrestricted signup for the development profile
+  - it: rejects sending quickstart email outside the capture relay
     set:
-      permesi.extraEnv:
-        - {name: PERMESI_EMAIL_DELIVERY, value: smtp}
-        - {name: PERMESI_SIGNUP_MODE, value: restricted}
-        - {name: PERMESI_SIGNUP_ALLOWED_DOMAINS, value: example.test}
-        - {name: PERMESI_SIGNUP_DEVELOPMENT_DOMAINS, value: example.test}
+      permesi.smtp.host: external.example.com
     asserts:
       - failedTemplate:
-          errorPattern: outbox-only delivery and restricted example.test
+          errorPattern: private capture relay with verified STARTTLS
+  - it: requires restricted signup in quickstart
+    set:
+      permesi.extraEnv:
+        - {name: PERMESI_SIGNUP_MODE, value: open}
+    asserts:
+      - failedTemplate:
+          errorPattern: restricted example.test development signup
   - it: rejects bypassing explicit DSN validation with extraEnv
     set:
       genesis.extraEnv:

@@ -28,10 +28,12 @@ def resources(result):
 # Disabled means the exact original component interfaces, not merely no Jobs.
 # Genesis has no default admission signing version: the core operator publishes it.
 defaults = resources(render(CHART, "--set", "web.runtimeConfig.allowBuildDefaults=true",
-                            "--set", "genesis.admissionSigningVersion=1"))
+                            "--set", "genesis.admissionSigningVersion=1",
+                            "--set", "permesi.smtp.host=mail.example.test,permesi.smtp.from=signup@example.test"))
 components = {}
 for name in ("permesi", "genesis", "web"):
-    args = {"web": ["--set", "runtimeConfig.allowBuildDefaults=true"],
+    args = {"permesi": ["--set", "smtp.host=mail.example.test,smtp.from=signup@example.test"],
+            "web": ["--set", "runtimeConfig.allowBuildDefaults=true"],
             "genesis": ["--set", "admissionSigningVersion=1"]}.get(name, [])
     components.update(resources(render(Path("charts") / name, *args)))
 assert defaults == components, "disabled umbrella must equal the three component renders"

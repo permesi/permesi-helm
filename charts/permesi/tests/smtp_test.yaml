@@ -1,0 +1,36 @@
+suite: durable SMTP configuration
+templates:
+  - deployment.yaml
+values:
+  - published-values.yaml
+tests:
+  - it: requires an explicit relay
+    set:
+      smtp.host: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: smtp.host is required
+  - it: requires an explicit sender
+    set:
+      smtp.from: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: smtp.from is required
+  - it: selects OpenBao login and mounts a trusted CA by path
+    set:
+      smtp.credentialSource: openbao
+      smtp.caPemFile: /trust/relay.pem
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PERMESI_SMTP_CREDENTIAL_SOURCE, value: openbao}
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PERMESI_SMTP_CA_PEM_FILE, value: /trust/relay.pem}
+  - it: rejects raw relay credentials through extraEnv
+    set:
+      extraEnv:
+        - {name: PERMESI_SMTP_PASSWORD, value: synthetic}
+    asserts:
+      - failedTemplate:
+          errorPattern: keep relay credentials in OpenBao

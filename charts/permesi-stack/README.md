@@ -62,7 +62,7 @@ permission; a pregranted OpenBao-only binding supports a namespaced installer
 (set `quickstart.rbac.createTokenReviewBinding=false`; see the installation guide).
 Kubernetes ≥1.29 with native sidecars and Linux/amd64 are the
 tested requirements. The profile configures Agent, canonical SQL bootstrap,
-service identities, DSNs, exact SANs, admission trust, outbox-only `example.test`
+service identities, DSNs, exact SANs, admission trust, capture-only SMTP and restricted `example.test`
 signup and public browser URLs. No sibling-value mutation is used.
 
 The parent rejects enabled quickstart without a complete coherent application
@@ -88,7 +88,7 @@ bash scripts/quickstart/connect.sh --context kind-permesi-helm-test \
   --namespace permesi-quickstart --release permesi --ca-out quickstart-ca.pem
 ```
 
-It forwards web HTTP to `localhost:8080`, API HTTPS to `api.localhost:8443`,
+It forwards the HTTPS frontend to `https://localhost:7443`, API HTTPS to `api.localhost:8443`,
 Genesis HTTPS to `genesis.localhost:9443`. Resolve both `.localhost` names to
 loopback and explicitly import only the exported public CA into a disposable
 browser profile. No `-k`, silent trust change or automatic public HTTPS web edge.
@@ -121,9 +121,8 @@ OpenBao, no HA/backups/pg_cron/production support. Bootstrap administrator/owner
 credentials use a retained, narrowly mounted Kubernetes Secret; application
 TLS/DB/AppRole secrets are not synchronized to Kubernetes. The helper filters
 root-token/unseal-key dev banner lines without hiding other OpenBao diagnostics.
-Lost OpenBao with retained databases is not repaired by generating replacement seeds.
-Outbox signup is not delivered email, verified login, OIDC E2E or browser/WASM
-qualification. See [current quickstart qualifications](../../docs/operations.md#11-quickstart-qualification-and-known-boundaries).
+When a retained database has pending mail, restore the original full OpenBao mail key ring. Replacing a lost key would make its queued links unreadable. The quickstart creates the ring only on fresh bootstrap.
+Signup mail goes to the private capture service over verified STARTTLS. The verifier checks the captured message and redeems its single-use link with the signup binding. See [current quickstart qualifications](../../docs/operations.md#11-quickstart-qualification-and-known-boundaries).
 
 Stop owned forwards, then remove **only your disposable installation**:
 

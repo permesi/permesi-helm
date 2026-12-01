@@ -145,6 +145,17 @@ openbao:
       timeoutSeconds: 5
       failureThreshold: 120
 
+# Supply the relay address and sender for this installation. Relay login and
+# the durable outbox encryption keys are read by Permesi from OpenBao.
+smtp:
+  host: ""
+  port: 587
+  from: ""
+  tls: starttls
+  credentialSource: none
+  # Optional absolute path to a mounted private relay CA.
+  caPemFile: ""
+
 auth:
   frontendBaseUrl: https://permesi.dev
   corsAllowedOrigins: ""
@@ -153,7 +164,6 @@ auth:
   sessionTtlSeconds: 604800
   emailOutboxPollSeconds: 5
   emailOutboxBatchSize: 10
-  emailOutboxMaxAttempts: 5
   emailOutboxBackoffBaseSeconds: 5
   emailOutboxBackoffMaxSeconds: 300
   opaqueServerId: api.permesi.dev

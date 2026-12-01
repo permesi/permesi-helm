@@ -396,7 +396,7 @@ not collide; those ports are separate from the fixed browser ports in
 
 The quickstart does not cover natural projected-JWT expiry and rotation, CA-root
 rotation, production durability, high availability and TLS, NetworkPolicy
-enforcement or SMTP delivery. It has no pg_cron scheduler; production scheduler
+enforcement or external mail-provider delivery. The private relay verifies SMTP submission and browser redemption. It has no pg_cron scheduler; production scheduler
 execution and external reviewer provisioning are procedures of the
 [installation guide](install-guide.md). The containment suite covers more of the
 running system; see

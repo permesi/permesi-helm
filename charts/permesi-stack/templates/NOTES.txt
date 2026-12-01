@@ -36,14 +36,13 @@ bootstrap Jobs run concurrently with Agents, which wait for bootstrap auth/PKI.
 Browser endpoints (loopback port-forwards only):
   https://api.localhost:8443       -> Service/{{ include "permesi.fullname" (dict "Values" .Values.permesi "Chart" (dict "Name" "permesi") "Release" .Release) }}:{{ .Values.permesi.service.port }}
   https://genesis.localhost:9443   -> Service/{{ include "genesis.fullname" (dict "Values" .Values.genesis "Chart" (dict "Name" "genesis") "Release" .Release) }}:{{ .Values.genesis.service.port }}
-  http://localhost:8080           -> Service/{{ include "web.fullname" (dict "Values" .Values.web "Chart" (dict "Name" "web") "Release" .Release) }}:{{ .Values.web.service.port }}
+  https://localhost:7443           -> Service/{{ include "quickstart.fullname" (dict "Values" .Values.quickstart "Chart" (dict "Name" "quickstart") "Release" .Release) }}-frontend:7443
 Run kubectl -n {{ .Release.Namespace }} port-forward --address 127.0.0.1
 for each Service with the corresponding local:Service port above.
 Export the PUBLIC root CA from the dev OpenBao pki-root/cert/ca endpoint; explicitly
 trust it only for this disposable environment (curl --cacert <root-ca.pem>).
 Never bypass HTTPS verification. Browser trust is a separate operator action;
-remove the imported development root when finished. Outbox-only signup does NOT
-deliver email or qualify verified-email/login/OIDC/SMTP end-to-end behavior.
+remove the imported development root when finished. The private relay captures signup mail. The verifier redeems the link with the registering browser binding.
 
 Complete teardown (ONLY your disposable quickstart namespace):
   helm uninstall {{ .Release.Name }} -n {{ .Release.Namespace }}

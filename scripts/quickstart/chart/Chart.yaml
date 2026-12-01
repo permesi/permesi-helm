@@ -2,4 +2,4 @@ apiVersion: v2
 name: permesi-quickstart
 description: Disposable development dependencies (pinned PostgreSQL and a development secret store) and ordered bootstrap for the Permesi stack. Not for production.
 type: application
-version: 0.1.0
+version: 0.2.0

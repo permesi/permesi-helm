@@ -297,12 +297,55 @@
         }
       }
     },
+    "smtp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "host",
+        "port",
+        "from",
+        "tls",
+        "credentialSource"
+      ],
+      "properties": {
+        "host": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "from": {
+          "type": "string"
+        },
+        "tls": {
+          "type": "string",
+          "enum": [
+            "starttls",
+            "implicit"
+          ]
+        },
+        "credentialSource": {
+          "type": "string",
+          "enum": [
+            "none",
+            "openbao"
+          ]
+        },
+        "caPemFile": {
+          "type": "string",
+          "pattern": "^($|/[^\\r\\n]+$)"
+        }
+      }
+    },
     "auth": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
         "frontendBaseUrl": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^https://"
         },
         "corsAllowedOrigins": {
           "type": "string",
@@ -325,10 +368,6 @@
           "minimum": 1
         },
         "emailOutboxBatchSize": {
-          "type": "integer",
-          "minimum": 1
-        },
-        "emailOutboxMaxAttempts": {
           "type": "integer",
           "minimum": 1
         },

@@ -149,7 +149,11 @@ for chart in permesi genesis; do
 
     # Genesis requires the activated admission signing version on every render.
     extra=()
-    [[ "$chart" == genesis ]] && extra=(--set admissionSigningVersion=1)
+    if [[ "$chart" == genesis ]]; then
+        extra=(--set admissionSigningVersion=1)
+    else
+        extra=(--set smtp.host=mail.example.test,smtp.from=signup@example.test)
+    fi
     helm install "$chart" "charts/$chart" -n "$ns" --set replicaCount=1 "${extra[@]}" --timeout 5m >/dev/null \
         || die_check "install ${chart} chart under Restricted PSA"
     echo "note: ${chart} pods are not expected to become Ready (no OpenBao/DB/TLS)"

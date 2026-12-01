@@ -3,11 +3,11 @@ apiVersion: v2
 name: permesi-stack
 description: Umbrella chart for permesi, genesis, and web components.
 type: application
-version: 0.6.1
+version: 0.7.0
 appVersion: 0.6.1
 dependencies:
   - name: permesi
-    version: 0.6.1
+    version: 0.7.0
     repository: file://../permesi
     condition: permesi.enabled
   - name: genesis
@@ -20,6 +20,6 @@ dependencies:
     condition: web.enabled
   - name: permesi-quickstart
     alias: quickstart
-    version: 0.1.0
+    version: 0.2.0
     repository: file://../../scripts/quickstart/chart
     condition: quickstart.enabled

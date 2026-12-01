@@ -175,6 +175,12 @@ shutdown, 5s of database-pool close, plus telemetry flush.
 ```yaml
 permesi:
   replicaCount: 2
+  smtp:
+    host: smtp.example.com
+    port: 587
+    from: signup@example.com
+    tls: starttls
+    credentialSource: openbao
   database:
     dsn:
       existingSecret: permesi-db
@@ -195,6 +201,14 @@ permesi:
       secretKey: secret_id
 ```
 
+## SMTP and authentication email
+
+Set `smtp.host` and `smtp.from` for every installation. The default port is 587 with mandatory STARTTLS. Relays on port 465 typically use `smtp.tls: implicit`. Both modes verify the hostname and certificate chain. For a private CA, mount its public PEM read-only and set `smtp.caPemFile` to that path.
+
+Provision the `email-outbox` KV v2 record under the service's configured OpenBao mount before startup. It contains the sealing key ring for links awaiting submission. Read access belongs to Permesi. For authenticated SMTP, set `smtp.credentialSource: openbao` and provision the sibling `smtp` record with the relay username and password. Preserve the ring on restarts and upgrades. See the application's [record shapes and rotation procedure](https://github.com/permesi/permesi/blob/sandbox/openbao/contrib/opentofu/README.md#5-provision-the-mail-key-ring-and-relay-credentials).
+
+This is a breaking configuration change. The outbox persists every accepted mail intent for the SMTP worker. The old delivery-mode selector, inline SMTP credentials and fixed attempt cutoff are obsolete. Temporary failures retry within the original link lifetime. Kubernetes readiness continues to reflect IAM availability during a relay outage.
+
 ## Operational options via extraEnv
 
 The chart maps the common settings directly; the remaining CLI options are
@@ -202,25 +216,6 @@ available through `extraEnv`. Production-relevant examples:
 
 ```yaml
 extraEnv:
-  # SMTP delivery (password via a Secret reference)
-  - name: PERMESI_EMAIL_DELIVERY
-    value: "smtp"
-  - name: PERMESI_SMTP_HOST
-    value: "smtp.example.com"
-  - name: PERMESI_SMTP_FROM
-    value: "no-reply@example.com"
-  - name: PERMESI_SMTP_USERNAME
-    value: "permesi"
-  - name: PERMESI_SMTP_PORT
-    value: "465"
-  - name: PERMESI_SMTP_TLS
-    value: "implicit"
-  - name: PERMESI_SMTP_PASSWORD
-    valueFrom:
-      secretKeyRef:
-        name: smtp-credentials
-        key: password
-
   # OIDC authority (issuer and audience must be set as a pair)
   - name: PERMESI_OIDC_ISSUER
     value: "https://permesi.example.com"

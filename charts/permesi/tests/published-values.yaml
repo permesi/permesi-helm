@@ -1,3 +1,5 @@
 # Baseline for chart tests: the published defaults (OpenBao, pinned images).
 # No containers are launched.
-{}
+smtp:
+  host: mail.example.test
+  from: signup@example.test

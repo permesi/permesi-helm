@@ -1,14 +1,14 @@
 //! Real quickstart smoke: Genesis token -> OPAQUE signup start/finish.
-//! Usage: quickstart-admission CA_FILE [--expect-rejected]
+//! Usage: quickstart-admission CA_FILE [--expect-rejected | --report-private-account]
 //! Env: QS_API_PORT (8443), QS_GENESIS_PORT (9443), QS_ORIGIN
-//! (http://localhost:8080). curl performs TLS/hostname checking. Tokens and
+//! (https://localhost:7443). curl performs TLS/hostname checking. Tokens and
 //! protocol transcripts stay in memory/stdin, never argv, files or diagnostics.
 mod login;
 
 use base64::{Engine, engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}};
 use opaque_ke::{CipherSuite, ClientRegistration, ClientRegistrationFinishParameters,
     Identifiers, RegistrationResponse, key_exchange::tripledh::TripleDh};
-use rand_core::OsRng;
+use rand::{Rng as _, SeedableRng as _, rngs::{StdRng, SysRng}};
 use serde_json::{Value, json};
 use std::{env, io::Write, process::{Command, Stdio}};
 
@@ -67,8 +67,8 @@ fn run() -> Result<(), String> {
         let email = env::args().nth(2).ok_or("missing fixture email")?;
         return login::proof(&email);
     }
-    let ca = env::args().nth(1).ok_or("Usage: quickstart-admission CA_FILE [--expect-rejected]")?;
-    let http = Http { ca, origin: env::var("QS_ORIGIN").unwrap_or_else(|_| "http://localhost:8080".into()),
+    let ca = env::args().nth(1).ok_or("Usage: quickstart-admission CA_FILE [--expect-rejected | --report-private-account]")?;
+    let http = Http { ca, origin: env::var("QS_ORIGIN").unwrap_or_else(|_| "https://localhost:7443".into()),
         api_port: env::var("QS_API_PORT").unwrap_or_else(|_| "8443".into()),
         genesis_port: env::var("QS_GENESIS_PORT").unwrap_or_else(|_| "9443".into()) };
     let (status, body) = http.request(true, "/token?client_id=00000000-0000-0000-0000-000000000000", None, None)?;
@@ -76,8 +76,9 @@ fn run() -> Result<(), String> {
     let token: Value = serde_json::from_str(&body).map_err(|_| "Invalid Genesis JSON")?;
     let token = field(&token, "token")?;
     let password = b"quickstart-disposable-registration-password";
-    let registration = ClientRegistration::<Suite>::start(&mut OsRng, password).map_err(|_| "OPAQUE start failed")?;
-    let mut nonce = [0u8; 12]; rand_core::RngCore::fill_bytes(&mut OsRng, &mut nonce);
+    let mut rng = StdRng::try_from_rng(&mut SysRng).map_err(|_| "System randomness unavailable")?;
+    let registration = ClientRegistration::<Suite>::start(&mut rng, password).map_err(|_| "OPAQUE start failed")?;
+    let mut nonce = [0u8; 12]; rng.fill_bytes(&mut nonce);
     let email = format!("qs-{}@example.test", nonce.iter().map(|b| format!("{b:02x}")).collect::<String>());
     let body = json!({"email":email,"registration_request":STANDARD.encode(registration.message.serialize())});
     let path = "/v1/auth/opaque/signup/start";
@@ -110,18 +111,44 @@ fn run() -> Result<(), String> {
     println!("PASS: real Genesis zero token accepted by Permesi; signup/start 200 with decodable OPAQUE response");
     let ksf = argon2::Argon2::default();
     let params = ClientRegistrationFinishParameters::new(Identifiers { client: Some(email.as_bytes()), server: Some(b"api.localhost") }, Some(&ksf));
-    let finish = registration.state.finish(&mut OsRng, password, response, params).map_err(|_| "OPAQUE finish failed")?;
+    let finish = registration.state.finish(&mut rng, password, response, params).map_err(|_| "OPAQUE finish failed")?;
     let body = json!({"email":email,"registration_record":STANDARD.encode(finish.message.serialize())});
     let (status, _, cookie) = http.exchange(false, "/v1/auth/opaque/signup/finish", Some(&body), Some(token))?;
     expect(status, 201, "OPAQUE signup finish")?;
     // Public test email is the only persisted identifier; no password/token/proof output.
     println!("PASS: real OPAQUE signup/finish 201; pending-account email={email}");
-    // The signup-binding cookie activates nothing without the mailed link; the verifying
-    // test replays it as the registering browser would.
-    let binding = cookie.split(';').next().unwrap_or_default();
-    if binding.starts_with("permesi_signup=") && binding.bytes().all(|b| b.is_ascii_alphanumeric() || b"=_-".contains(&b)) {
+    // A successful signup needs the same 32-byte binding on redemption. Only the
+    // verification harness requests it, over a private pipe to the caller.
+    let binding = signup_binding(&cookie)?;
+    if env::args().any(|arg| arg == "--report-private-account") {
         println!("pending-account binding={binding}");
     }
     Ok(())
 }
 fn main() { if let Err(err) = run() { eprintln!("FAIL: {err}"); std::process::exit(1); } }
+
+/// Require exactly the URL-safe 32-byte browser binding the signup API issues.
+fn signup_binding(header: &str) -> Result<&str, &'static str> {
+    let pair = header.split(';').next().unwrap_or_default();
+    let value = pair.strip_prefix("permesi_signup=").ok_or("Missing signup binding")?;
+    let mut bytes = [0u8; 32];
+    match URL_SAFE_NO_PAD.decode_slice(value, &mut bytes) {
+        Ok(32) => Ok(pair),
+        _ => Err("Invalid signup binding"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn signup_binding_requires_the_exact_cookie_and_length() {
+        let value = URL_SAFE_NO_PAD.encode([1u8; 32]);
+        let pair = format!("permesi_signup={value}");
+        assert_eq!(signup_binding(&format!("{pair}; HttpOnly")), Ok(pair.as_str()));
+        for invalid in ["", "other=abc", "permesi_signup=", "permesi_signup=_", "permesi_signup=ab+="] {
+            assert!(signup_binding(invalid).is_err());
+        }
+    }
+}

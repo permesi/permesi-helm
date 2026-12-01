@@ -3,13 +3,14 @@
 use super::{STANDARD, Suite, field};
 use base64::Engine as _;
 use opaque_ke::{ClientLogin, ClientLoginFinishParameters, CredentialResponse, Identifiers};
-use rand_core::OsRng;
+use rand::{SeedableRng as _, rngs::{StdRng, SysRng}};
 use serde_json::Value;
 use std::io::{self, BufRead as _, Write as _};
 
 pub fn proof(email: &str) -> Result<(), String> {
     let password = b"quickstart-disposable-registration-password";
-    let client = ClientLogin::<Suite>::start(&mut OsRng, password).map_err(|_| "OPAQUE login start failed")?;
+    let mut rng = StdRng::try_from_rng(&mut SysRng).map_err(|_| "System randomness unavailable")?;
+    let client = ClientLogin::<Suite>::start(&mut rng, password).map_err(|_| "OPAQUE login start failed")?;
     println!("{}", STANDARD.encode(client.message.serialize()));
     io::stdout().flush().map_err(|_| "client pipe closed")?;
     let mut response = String::new();
@@ -20,7 +21,7 @@ pub fn proof(email: &str) -> Result<(), String> {
     let identifiers = Identifiers { client: Some(email.as_bytes()), server: Some(b"api.localhost") };
     let ksf = argon2::Argon2::default();
     let params = ClientLoginFinishParameters::new(None, identifiers, Some(&ksf));
-    let result = client.state.finish(&mut OsRng, password, message, params).map_err(|_| "OPAQUE login failed")?;
+    let result = client.state.finish(&mut rng, password, message, params).map_err(|_| "OPAQUE login failed")?;
     println!("{}", STANDARD.encode(result.message.serialize()));
     Ok(())
 }

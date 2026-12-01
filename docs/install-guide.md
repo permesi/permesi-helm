@@ -176,11 +176,10 @@ With `bootstrap.oidcSigning.enabled=false`, verification requires denial of
 Permesi OIDC signing instead of requiring an RSA key. Disabling OIDC on an existing
 installation preserves its signing key while removing signing permission.
 
-The direct port-forwards are useful for API tools. Browser cookie sessions need
-a same-origin edge, or HTTPS frontend/API hosts on the same site. Mixing the HTTP
-web forward with cross-site HTTPS API hosts does not establish browser-session
-compatibility. Preserve `SameSite=Lax`, secure cookies and WebAuthn origin checks;
-configure the frontend/CORS/runtime URLs consistently instead of relaxing them.
+Browse to `https://localhost:7443`. The quickstart terminates TLS there and
+proxies `/v1/` to Permesi over verified TLS. Signup, password login and passkeys
+therefore use the configured browser origin and the same secure session cookie.
+The separate API and Genesis forwards support native clients and diagnostics.
 
 For a Helm-only umbrella install, explicitly map its helper:
 
@@ -239,22 +238,9 @@ It requires the application's Chromium/Node/NSS browser-runner image, selectable
 with `--browser-image`. It packages the candidate chart and imports the public test CA into a disposable browser container. The chart's HTTPS frontend serves the web UI and proxies API traffic over verified TLS. A real browser signs up through the private capture relay, logs in, enrolls MFA and creates a passkey. Reapplying the chart and replacing both replicas of all three services must preserve the records and allow the same password and passkey to authenticate. These runners remove only their owned releases,
 namespaces and test containers.
 
-Qualification on 2026-10-26 used application sandbox commit
-`6f32b5376806ff6ba259f1b2aeb1cffea706c3bc`, freshly built telemetry-enabled
-backends and web, and canonical SQL. The real Agent lifecycle, native Kubernetes
-auth, AppRole and packaged embedded umbrella passed. Browser upgrade preserved
-the OPAQUE and passkey records byte-for-byte and password/MFA sign-in passed.
-Full browser passkey qualification remains blocked: published baseline 0.4.3
-registers a nonresident credential with the virtual authenticator, while login
-requests a discoverable credential. The default browser runner rejects this
-baseline explicitly. `--password-only` qualifies password/MFA and record
-preservation, and explicitly excludes passkey authentication. Requiring resident
-registration is an application authentication change outside these Helm fixes.
-
-The application Rust security audit also remains blocked by
-`crypto-bigint 0.5.5` (`RUSTSEC-2026-0387`). The published dependency chains still
-require that version; normal `cargo upgrade`/`cargo update` did not resolve it.
-No new audit exception, fork or backport is introduced by this qualification.
+A browser qualification passes only when both password/MFA and the enrolled
+discoverable passkey authenticate after replacement. Use the same sealed
+database schema, key ring, OPAQUE setup and WebAuthn origin across the run.
 
 ### Bootstrap secret exception and reset
 

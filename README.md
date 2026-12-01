@@ -32,7 +32,14 @@ application's OpenTofu module (`openbao/contrib/opentofu` in permesi/permesi).
 
 ### Disposable development cluster
 
-From this checkout, with Bash, Helm, kubectl and Python 3 on `PATH`:
+The durable SMTP chart requires matching application images and canonical SQL.
+The published 0.6.1 bundle predates this change. On this development branch,
+build and load the candidate images and prepare a fixture using the
+[candidate procedure](docs/install-guide.md#qualifying-candidate-application-images).
+Run the installer from that fixture. Once compatible release pins are published,
+the same command works from the release checkout.
+
+With Bash, Helm, kubectl and Python 3 on `PATH`:
 
 ```bash
 bash scripts/quickstart/install.sh --context kind-permesi-helm-test \

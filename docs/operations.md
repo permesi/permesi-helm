@@ -108,13 +108,12 @@ template rendering the TLS bundle. Kubernetes ≥ 1.29 with `SidecarContainers` 
 required in this mode. See `docs/install-guide.md` §4 and
 `docs/examples/openbao-shared.yaml`.
 
-- **Leaf reissue/reload vs CA rollout.** The Agent reissues the TLS bundle before
-  TTL expiry (renewal threshold default `0.8`, leave margin for retries plus the
-  backend's ~10 s reload). The application watches the bundle mtime and reloads
-  in place; do **not** switch the bundle to a `subPath` mount. A certificate is
-  reissued, not renewed in place. CA/intermediate rotation is different: roll
-  with overlapping trusted roots before an issuer change, then
-  `kubectl rollout restart` the backends.
+- **Leaf reissue/reload vs CA rollout.** OpenBao Agent renders a replacement leaf
+  as expiry approaches. OpenBao 2.7.3 uses its own certificate lifetime calculation
+  for `pkiCert`. Allow time for issuance, rendering and the backend's one-second
+  poll. Mount the bundle directory so the application can see replacements.
+  For CA or intermediate rotation, deploy overlapping trusted roots before an issuer
+  change, then run `kubectl rollout restart` on the backends.
 - **Agent restart.** The startup probe checks authenticated proxy access and
   nonempty required files before initial backend startup; existence alone is not
   sufficient. `pkiCert` may reuse a valid cached bundle after restart, so a probe
@@ -175,8 +174,9 @@ full native-auth supervisor/DB recovery is not claimed by the Agent quickstart.
   certificate chain — mounted at `tls.pemBundlePath`. In the legacy path it comes
   from a Secret; in Agent mode the Agent renders it from the PKI role into the
   same path. No client certificate authentication is performed
-  (`crates/service_utils/src/tls.rs:239-265`).
-- **Certificate reload** watches the bundle's modification time every 10 seconds.
+  (`crates/service_utils/src/tls.rs`).
+- **Certificate reload** checks the bundle once per second. On Unix it detects
+  an atomic replacement even if the replacement preserves the timestamp.
   Mount the Secret as a directory (the chart default) so projected updates are
   observed; do **not** switch to `subPath` mounts, which pin the old file.
 - **Admission trust needs no outbound TLS.** Permesi verifies admission tokens

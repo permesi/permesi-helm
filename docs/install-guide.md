@@ -1356,9 +1356,10 @@ the original client address, use an L7 edge that terminates TLS, overwrites
 
 ### 7.1 Leaf certificate reissue/reload vs CA rollout
 
-- **Leaf reissue**: the Agent reissues the TLS bundle before TTL expiry
-  (`renewalThreshold` default `0.8`); the app watches the bundle mtime every ~10 s
-  and reloads without a pod restart. Do not switch the bundle to `subPath`.
+- **Leaf reissue** uses OpenBao Agent's `pkiCert` lifetime calculation. The backend
+  checks the mounted bundle once per second and reloads the new leaf on the running
+  pod. Mount the containing directory so replacements reach the application. A
+  `subPath` mount pins the old file.
 - **CA/intermediate rotation** requires a **rollout**: roll with overlapping
   trusted roots before an issuer change, then restart pods so clients and bundles
   pick up the new chain.

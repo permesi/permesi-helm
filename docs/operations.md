@@ -13,18 +13,17 @@ source paths below are relative to the application repository (`permesi/`).
 1. **Production external PostgreSQL with backups.** Production charts do not
    provision database storage. The opt-in quickstart is disposable, not a
    production database. Helm rollback does **not** roll back schema or data.
-2. **Apply canonical SQL before rollout.** Precreate non-superuser schema owners
-   with strong static passwords, then run `00_init.sql` against `postgres` with
-   `ON_ERROR_STOP=1` and authenticated owner credentials. It includes both service
-   schemas and verification; do not separately apply all files as administrator.
-   Reapply additive schema changes as the existing owner before upgrading the
-   binary. See `permesi/db/sql/README.md`; no application migrations run.
+2. **Apply canonical SQL before rollout.** Follow the [fresh database
+   bootstrap](install-guide.md#21-prepare-the-bootstrap-credentials) with
+   separate owner passwords and an authenticated passfile. Run the matching
+   application's `00_init.sql` to create the databases, owners, and runtime
+   roles and load both schemas. The applications expect that schema at startup
+   and run no migrations. Review schema changes before using existing data.
 3. **OpenBao** with the service-specific transit/KV/database/PKI mounts and exact
    SA/namespace/audience Kubernetes bindings for Agent or optional native login.
-   Provision it with the application's OpenTofu module
-   (`openbao/contrib/opentofu`, encrypted state) or the equivalent `bao` commands
-   in the [manual guide](install-guide.md). AppRole is a supported alternative,
-   not a prerequisite for Agent.
+   Follow the [OpenBao provisioning guide](install-guide.md) using separate
+   database credential managers. Agent can authenticate with Kubernetes, and
+   AppRole is available as another deployment mode.
 4. **Trust and TLS.** Agent renders backend bundles into memory volumes, not
    Kubernetes Secrets. Admission trust needs no CA: Permesi reads the approved
    Genesis public keys from the core OpenBao authority record. OpenBao/DB public

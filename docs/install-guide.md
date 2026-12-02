@@ -356,56 +356,55 @@ pg_cron-capable deployment if you use the canonical scheduled jobs (`cron_jobs.s
   `ALTER ROLE ... VALID UNTIL` (renewal), and terminate-sessions → revoke-membership
   → drop-role (revocation). Default TTL 1h / max 4h.
 
-### 2.1 Pre-create the canonical schema owners
+### 2.1 Prepare the bootstrap credentials
 
-Create the two static owners with strong, unique passwords **before** running
-the canonical bootstrap, so `00_init.sql` does not fall back to its development
-`change-me` password:
+Use the application source that matches the images you intend to run.
+Generate two distinct, nonempty owner passwords in your secret manager.
+Load them into the operator shell as `PERMESI_DB_OWNER_PASSWORD` and
+`GENESIS_DB_OWNER_PASSWORD` with shell tracing disabled. On a fresh cluster,
+`00_init.sql` creates the two owner roles with these passwords. A rerun
+requires the current owner passwords and does not rotate them.
 
-Use a TLS-authenticated administrator connection and interactive `\password`
-(or a protected operator credential workflow), not real password literals in
-shell history:
+Create a private libpq passfile outside the checkout with mode `0600`. Use
+the same owner passwords in the environment and in the passfile. Include
+an administrator entry for the databases the script connects to.
 
-```bash
-export PGSSLMODE=verify-full
-export PGSSLROOTCERT=/path/to/postgresql-ca.crt
-psql -X -v ON_ERROR_STOP=1 -h db.example.com -U postgres -d postgres <<'SQL'
-CREATE ROLE openbao_permesi WITH LOGIN CREATEROLE;
-\password openbao_permesi
-CREATE ROLE openbao_genesis WITH LOGIN CREATEROLE;
-\password openbao_genesis
-GRANT pg_signal_backend TO openbao_permesi, openbao_genesis;
-SQL
+```text
+db.example.com:5432:*:postgres:<administrator-password>
+db.example.com:5432:permesi:openbao_permesi:<permesi-owner-password>
+db.example.com:5432:genesis:openbao_genesis:<genesis-owner-password>
 ```
+
+In passfile fields, prefix a literal colon or backslash with a backslash.
+Keep the passfile and passwords out of source control and logs.
 
 ### 2.2 Apply the canonical include tree
 
-Run `00_init.sql` once as a superuser with `ON_ERROR_STOP=1`. It creates the two
-databases (owned by the OpenBao roles), the runtime roles, transfers object
-ownership, and then reconnects as each authenticated owner to load
-`01_genesis.sql`, `02_permesi.sql`, `seed_test_client.sql`, and
-`verify_permesi.sql`. Do **not** independently reapply the three files as an
-administrator or substitute `SET ROLE` — the script switches to fresh
-owner-authenticated connections.
+From the root of the matching application checkout, run the canonical
+bootstrap against `postgres` as the cluster administrator. The script creates
+the databases and roles, reconnects as each owner to load its service schema,
+and checks the Permesi grants. The script creates an empty Genesis client
+table. Provision your frontend client in [section 5.3](#53-provision-the-genesis-client-and-mail-delivery).
+The applications expect the initialized schema when they start.
+
+Use a dedicated Bash shell and keep it for the subsequent PostgreSQL steps
+so they use the same passfile and TLS settings.
 
 ```bash
+set +x
+set -eu
+# Clear inherited libpq options before selecting the reviewed connection.
+for name in $(compgen -v PG); do unset "$name"; done
+export PGSSLMODE=verify-full
+export PGSSLROOTCERT=/path/to/postgresql-ca.crt
 export PGPASSFILE=/secure/operator/permesi.pgpass
-unset PGPASSWORD
-psql -X -h db.example.com -U postgres -d postgres \
+: "${PERMESI_DB_OWNER_PASSWORD:?load the Permesi owner password first}"
+: "${GENESIS_DB_OWNER_PASSWORD:?load the Genesis owner password first}"
+export PERMESI_DB_OWNER_PASSWORD GENESIS_DB_OWNER_PASSWORD
+psql -X --no-password -h db.example.com -p 5432 -U postgres -d postgres \
   -v ON_ERROR_STOP=1 -f db/sql/00_init.sql
+unset PERMESI_DB_OWNER_PASSWORD GENESIS_DB_OWNER_PASSWORD
 ```
-
-A minimal `PGPASSFILE` (mode `0600`) includes administrator **and** owner entries;
-do not set a single `PGPASSWORD` that would override them on `\connect`:
-
-```
-db.example.com:5432:*:postgres:<administrator-password>
-db.example.com:5432:*:openbao_permesi:<strong-password>
-db.example.com:5432:*:openbao_genesis:<strong-password>
-```
-
-In each `.pgpass` password field, escape literal `:` as `\:` and `\` as `\\`;
-protect the file outside the repository and do not log its contents.
 
 #### Separate credential managers after schema bootstrap
 
@@ -1287,9 +1286,18 @@ web:
 
 ### 5.3 Provision the Genesis client and mail delivery
 
-- Provision a Genesis client; the seed client
-  `00000000-0000-0000-0000-000000000000` is a **test-only** fixture, never
-  production onboarding.
+- Connect to the `genesis` database as `openbao_genesis` using the verified
+  TLS settings and owner passfile from [section 2.2](#22-apply-the-canonical-include-tree).
+  Run this once per frontend and use the returned UUID as `PERMESI_CLIENT_ID`
+  when building its web image. The disposable quickstart provisions its own
+  synthetic Genesis client.
+
+  ```sql
+  INSERT INTO public.clients (name, is_reserved)
+  VALUES ('Permesi web', false)
+  RETURNING uuid;
+  ```
+
 - Configure `permesi.smtp.host`, `port`, `from` and `tls` for your relay. Before startup, provision the OpenBao `email-outbox` key ring and grant Permesi read access. For authenticated submission, set `credentialSource: openbao` and provision the `smtp` login record. The [Permesi chart](../charts/permesi/README.md#smtp-and-authentication-email) documents required inputs and rotation.
 
 ---

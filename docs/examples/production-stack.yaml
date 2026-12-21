@@ -59,7 +59,7 @@ permesi:
   auth:
     frontendBaseUrl: https://console.permesi.example.com
     corsAllowedOrigins: https://console.permesi.example.com
-    opaqueServerId: api.permesi.example.com
+    opaqueServerId: auth.permesi.example.com
 
   smtp:
     host: smtp.example.com
@@ -70,7 +70,7 @@ permesi:
 
   extraEnv:
     - name: PERMESI_OIDC_ISSUER
-      value: "https://api.permesi.example.com"
+      value: "https://auth.permesi.example.com"
     - name: PERMESI_OAUTH_AUDIENCE
       value: "permesi-api"
     # Narrow trusted-proxy CIDRs (your ingress pods only). The edge MUST
@@ -123,14 +123,14 @@ permesi:
       # Permesi serves TLS itself; tell the controller to speak HTTPS upstream.
       nginx.ingress.kubernetes.io/backend-protocol: HTTPS
     hosts:
-      - host: api.permesi.example.com
+      - host: auth.permesi.example.com
         paths:
           - path: /
             pathType: Prefix
     tls:
       - secretName: permesi-api-ingress-tls
         hosts:
-          - api.permesi.example.com
+          - auth.permesi.example.com
 
   networkPolicy:
     enabled: true
@@ -307,10 +307,10 @@ web:
   runtimeConfig:
     # Public hostnames must match the ingress hosts below; opaqueServerId must
     # match permesi.auth.opaqueServerId.
-    apiBaseUrl: https://api.permesi.example.com
+    apiBaseUrl: https://auth.permesi.example.com
     tokenBaseUrl: https://genesis.permesi.example.com
     clientId: 00000000-0000-0000-0000-000000000000
-    opaqueServerId: api.permesi.example.com
+    opaqueServerId: auth.permesi.example.com
 
   autoscaling:
     enabled: true

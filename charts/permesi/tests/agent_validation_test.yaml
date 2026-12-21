@@ -120,7 +120,7 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
     asserts:
       - failedTemplate:
           errorPattern: "dnsNames must contain at least one SAN"
@@ -133,8 +133,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
     asserts:
       - failedTemplate:
@@ -148,8 +148,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
     asserts:
       - failedTemplate:
@@ -163,8 +163,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
     asserts:
       - failedTemplate:
@@ -176,8 +176,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       securityContext.runAsUser: 0
     asserts:
@@ -190,8 +190,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: true
     asserts:
       - failedTemplate:
@@ -203,8 +203,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       openbao.agent.pki.renewalThreshold: 1
     asserts:
@@ -217,8 +217,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       openbao.agent.pki.renewalThreshold: 0
     asserts:
@@ -231,8 +231,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       openbao.agent.pki.renewalThreshold: -0.5
     asserts:
@@ -245,8 +245,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       tls.pemBundlePath: /var/run/secrets/openbao/bundle.pem
     asserts:
@@ -259,8 +259,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       tls.pemBundlePath: /var/run/secrets/openbao/tls/bundle.pem
     asserts:
@@ -273,8 +273,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       tls.pemBundlePath: /tmp/bundle.pem
     asserts:
@@ -287,8 +287,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       extraVolumeMounts:
         - name: extra
@@ -303,8 +303,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       extraVolumeMounts:
         - name: extra
@@ -319,8 +319,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       tls.pemBundlePath: /bundle.pem
     asserts:
@@ -334,8 +334,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
     asserts:
       - failedTemplate:
@@ -347,8 +347,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       tls.pemBundlePath: bundle.pem
     asserts:
@@ -378,8 +378,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       tls.pemBundlePath: /var/run/secrets/openbao/agent.sock
     asserts:
@@ -406,8 +406,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       extraVolumeMounts:
         - name: openbao-agent-token
@@ -424,8 +424,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       extraVolumeMounts:
         - name: openbao-agent-config
@@ -442,8 +442,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
       extraVolumeMounts:
         - name: tls-bundle

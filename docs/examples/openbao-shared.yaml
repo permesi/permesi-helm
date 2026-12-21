@@ -50,14 +50,14 @@ permesi:
         commonName: permesi.permesi.svc.cluster.local
         dnsNames:
           - permesi.permesi.svc.cluster.local
-          - api.permesi.example.com
+          - auth.permesi.example.com
         ttl: 24h
         renewalThreshold: 0.8
 
   auth:
     frontendBaseUrl: https://console.permesi.example.com
     corsAllowedOrigins: https://console.permesi.example.com
-    opaqueServerId: api.permesi.example.com
+    opaqueServerId: auth.permesi.example.com
 
   smtp:
     host: smtp.example.com
@@ -68,7 +68,7 @@ permesi:
 
   extraEnv:
     - name: PERMESI_OIDC_ISSUER
-      value: "https://api.permesi.example.com"
+      value: "https://auth.permesi.example.com"
     - name: PERMESI_OAUTH_AUDIENCE
       value: "permesi-api"
 
@@ -120,7 +120,7 @@ permesi:
       # Forwarding headers remain untrusted: a TCP proxy cannot overwrite them.
       nginx.ingress.kubernetes.io/ssl-passthrough: "true"
     hosts:
-      - host: api.permesi.example.com
+      - host: auth.permesi.example.com
         paths:
           - path: /
             pathType: Prefix
@@ -310,10 +310,10 @@ web:
   runtimeConfig:
     # Public hostnames must match the ingress hosts below; opaqueServerId must
     # match permesi.auth.opaqueServerId.
-    apiBaseUrl: https://api.permesi.example.com
+    apiBaseUrl: https://auth.permesi.example.com
     tokenBaseUrl: https://genesis.permesi.example.com
     clientId: 00000000-0000-0000-0000-000000000000
-    opaqueServerId: api.permesi.example.com
+    opaqueServerId: auth.permesi.example.com
 
   autoscaling:
     enabled: true

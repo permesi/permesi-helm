@@ -16,8 +16,8 @@ tests:
       openbao.agent.address: https://openbao.example.com:8200
       openbao.agent.auth.role: permesi
       openbao.agent.pki.role: permesi-runtime
-      openbao.agent.pki.commonName: api.permesi.dev
-      openbao.agent.pki.dnsNames[0]: api.permesi.dev
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
       serviceAccount.automount: false
     asserts:
       - equal:

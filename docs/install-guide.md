@@ -954,7 +954,7 @@ issuance is disabled:
 
 ```bash
 bao write pki-int/roles/permesi-runtime \
-  allowed_domains="permesi.permesi.svc.cluster.local,api.permesi.example.com" \
+  allowed_domains="permesi.permesi.svc.cluster.local,auth.permesi.example.com" \
   allow_bare_domains=true allow_subdomains=false allow_glob_domains=false \
   allow_wildcard_certificates=false allow_any_name=false enforce_hostnames=true \
   allow_ip_sans=false \
@@ -1194,7 +1194,7 @@ permesi:
         mount: pki-int
         role: permesi-runtime
         commonName: permesi.permesi.svc.cluster.local
-        dnsNames: [permesi.permesi.svc.cluster.local, api.permesi.example.com]
+        dnsNames: [permesi.permesi.svc.cluster.local, auth.permesi.example.com]
         ttl: 24h
         renewalThreshold: 0.8
 ```
@@ -1273,10 +1273,10 @@ during an independent sidecar restart.
 ```yaml
 web:
   runtimeConfig:
-    apiBaseUrl: https://api.permesi.example.com
+    apiBaseUrl: https://auth.permesi.example.com
     tokenBaseUrl: https://genesis.permesi.example.com
     clientId: 00000000-0000-0000-0000-000000000000
-    opaqueServerId: api.permesi.example.com
+    opaqueServerId: auth.permesi.example.com
 ```
 
 - `apiBaseUrl`/`tokenBaseUrl` must be reachable from the user's machine.
@@ -1319,8 +1319,8 @@ helm upgrade --install permesi charts/permesi-stack \
 export CA=/path/to/your-public-pki-ca.crt
 LB_IP='<your-load-balancer-ip>'
 
-curl --cacert "$CA" --resolve "api.permesi.example.com:443:${LB_IP}" \
-  https://api.permesi.example.com/live
+curl --cacert "$CA" --resolve "auth.permesi.example.com:443:${LB_IP}" \
+  https://auth.permesi.example.com/live
 curl --cacert "$CA" --resolve "genesis.permesi.example.com:443:${LB_IP}" \
   https://genesis.permesi.example.com/paserk.json
 CLIENT_ID='<your-provisioned-production-client-uuid>'

@@ -168,7 +168,7 @@ auth:
   emailOutboxBatchSize: 10
   emailOutboxBackoffBaseSeconds: 5
   emailOutboxBackoffMaxSeconds: 300
-  opaqueServerId: api.permesi.dev
+  opaqueServerId: auth.permesi.dev
   opaqueLoginTtlSeconds: 300
   # Longest operator elevation, 1 to 46800 seconds; the service refuses other values.
   platformAdminTtlSeconds: 43200

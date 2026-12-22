@@ -13,9 +13,11 @@ on:
 permissions:
   contents: read
 
+# Shared with release-bump-pr.yml: both choose the next chart version and move main.
 concurrency:
-  group: release
+  group: helm-release
   cancel-in-progress: false
+  queue: max
 
 jobs:
   package:

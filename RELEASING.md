@@ -48,23 +48,31 @@ the recipe fast-forwards `main`.
 Each version must be the next patch, minor or major version after the latest tag.
 
 **First release only:** GitHub starts a workflow only when its file is on `main`. Once
-`develop` has **CI OK**, run `git push origin origin/develop:refs/heads/main` before `just release`. This
-publishes nothing.
+`develop` has **CI OK**, run `git push origin origin/develop:refs/heads/main` before
+`just release`. This publishes nothing.
 
 ## An application release
 
-The application's release starts [Release Bump PR](.github/workflows/release-bump-pr.yml),
-which updates the image digests on `main` and publishes the charts without `develop`.
-It stops when `develop` holds unreleased commits: run `just release`, then run that
-workflow again. Afterwards, bring the other branches up to date:
+This stays automatic. Permesi's release starts
+[Release Bump PR](.github/workflows/release-bump-pr.yml), which updates the image
+digests on `main`, publishes the charts, and fast-forwards `develop`. It waits for a
+running chart release, and the reverse. Afterwards, update `sandbox`:
 
 ```sh
-git fetch origin
-git push origin origin/main:refs/heads/develop
-git switch sandbox && git merge --ff-only origin/main && git push origin sandbox
+git fetch origin && git switch sandbox
+git merge --ff-only origin/main && git push origin sandbox
 ```
 
-If `sandbox` has new work, rebase it onto `origin/main` instead.
+Rebase onto `origin/main` instead if `sandbox` has new work.
+
+- **Do not run `just release` here while Permesi's own release is running.** That
+  release qualifies its images with this repository's `main` and does not start the
+  chart update if `main` moves meanwhile. If it happens, run Permesi's
+  `dispatch-helm-release.yml` by hand.
+- **If `develop` held unreleased commits**, the charts are still published, but
+  `develop` stays behind `main`. Rebase `sandbox` onto `origin/main`, bump again if
+  its version is now taken, and replace `develop` with
+  `git push --force-with-lease origin sandbox:develop`.
 
 ## When something fails
 
@@ -92,6 +100,6 @@ Charts from an application release have no attestation.
 
 - Keep `main` as the default branch. The operator needs permission to push to it
   directly.
-- Require signed commits and linear history on `main` and `develop`, and refuse force
-  pushes and deletions.
+- Require signed commits and linear history on `main` and `develop`, and refuse
+  deletions. Refuse force pushes to `main`.
 - Protect `v*` tags from updates and deletion.

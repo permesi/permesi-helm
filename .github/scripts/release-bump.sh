@@ -18,12 +18,8 @@ unchanged() {
 unchanged || fail "Commit or stash your changes before bumping."
 
 git fetch --quiet --tags origin
-for base in main develop; do
-    if git rev-parse --verify --quiet "refs/remotes/origin/$base" >/dev/null; then
-        git merge-base --is-ancestor "origin/$base" HEAD ||
-            fail "$branch lacks commits from origin/$base. Update it before bumping."
-    fi
-done
+git merge-base --is-ancestor origin/main HEAD ||
+    fail "$branch lacks commits from origin/main. Update it before bumping."
 current="$(bash .github/scripts/chart-version.sh)"
 IFS=. read -r major minor patch <<<"$current"
 case "$kind" in

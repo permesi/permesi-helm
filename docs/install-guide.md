@@ -578,10 +578,11 @@ trust the database CA.
 
 The application provisions OpenBao with its OpenTofu module,
 `openbao/contrib/opentofu` in the permesi repository (encrypted state, write-only
-database root passwords; see its README). That module targets AppRole/cert-auth
-hosts; this section translates its contract into `bao` CLI steps for the
-Kubernetes-auth deployment the charts use. Keep the two in step when either
-changes. Set the environment first:
+database root passwords; see its README). The module has no Kubernetes auth mount or
+roles. If you apply it, set your hostnames in its `pki.tf` and add only the Kubernetes
+parts from §3.1 and §3.2; the roles use the module's policy names. Otherwise, follow
+this whole section, which translates the module into `bao` CLI steps. Keep the two in
+step when either changes. Set the environment first:
 
 ```bash
 export BAO_ADDR="https://openbao.example.com:8200"
@@ -789,14 +790,17 @@ unattended root token and no fallback that gives app SAs TokenReview.
 
 Bind distinct roles to the *actual rendered* ServiceAccount names and one exact
 namespace. Audience must be `openbao` (the chart's default projected-token
-audience; change both together). No wildcard namespaces/accounts:
+audience; change both together). No wildcard namespaces/accounts.
+
+Each role attaches two policies: the service's runtime policy, and the `-agent` policy
+that lets its Agent issue the TLS certificate. They come from the module or from §3.8:
 
 ```bash
 bao write auth/kubernetes/role/permesi \
   bound_service_account_names="permesi" \
   bound_service_account_namespaces="permesi" \
   audience="openbao" \
-  token_policies="permesi" token_type=service token_no_default_policy=true \
+  token_policies="permesi-agent,permesi" token_type=service token_no_default_policy=true \
   token_ttl="1h" \
   token_max_ttl="4h"
 
@@ -804,7 +808,7 @@ bao write auth/kubernetes/role/genesis \
   bound_service_account_names="permesi-genesis" \
   bound_service_account_namespaces="permesi" \
   audience="openbao" \
-  token_policies="genesis" token_type=service token_no_default_policy=true \
+  token_policies="genesis-agent,genesis" token_type=service token_no_default_policy=true \
   token_ttl="1h" \
   token_max_ttl="4h"
 ```
@@ -985,9 +989,13 @@ rotate the intermediate before the TTL elapses.
 
 ### 3.8 Policies
 
-Write the per-service policies from the §3 contract. Each combines the common
-workload permissions, that service's runtime permissions, and its PKI issue path.
-The Agent token gets this single policy per pod.
+Skip this section if you applied the module: it creates these four policies. Each
+service has a runtime policy and an `-agent` policy for its TLS certificate, and the
+Agent token gets both.
+
+If you installed with an earlier version of this guide, `permesi` and `genesis` also
+held the PKI paths. Write the `-agent` policies and update the roles (§3.2) first, then
+restart the pods so their Agents log in again. Replace the two runtime policies last.
 
 `permesi-policy.hcl`:
 
@@ -1006,11 +1014,10 @@ path "sys/leases/renew" {
 path "database/creds/permesi"       { capabilities = ["read"] }
 path "secret/permesi/data/config"   { capabilities = ["read"] }
 path "secret/permesi/data/admission-authority" { capabilities = ["read"] }
+path "secret/permesi/data/email-outbox" { capabilities = ["read"] }
+path "secret/permesi/data/smtp"     { capabilities = ["read"] }
 path "transit/permesi/datakey/plaintext/totp" { capabilities = ["update"] }
 path "transit/permesi/decrypt/totp" { capabilities = ["update"] }
-
-path "pki-int/issue/permesi-runtime" { capabilities = ["create", "update"] }
-path "pki-int/cert/ca_chain"         { capabilities = ["read"] }
 
 # OIDC enabled only
 path "transit/permesi/keys/oidc-signing" { capabilities = ["read"] }
@@ -1041,7 +1048,18 @@ path "transit/genesis/sign/genesis-signing" {
     "key_version" = []
   }
 }
+```
 
+`permesi-agent.hcl`:
+
+```hcl
+path "pki-int/issue/permesi-runtime" { capabilities = ["create", "update"] }
+path "pki-int/cert/ca_chain"         { capabilities = ["read"] }
+```
+
+`genesis-agent.hcl`:
+
+```hcl
 path "pki-int/issue/genesis-runtime" { capabilities = ["create", "update"] }
 path "pki-int/cert/ca_chain"         { capabilities = ["read"] }
 ```
@@ -1055,6 +1073,8 @@ the admission authority record; nothing on the Genesis side may write it.
 ```bash
 bao policy write permesi permesi-policy.hcl
 bao policy write genesis genesis-policy.hcl
+bao policy write permesi-agent permesi-agent.hcl
+bao policy write genesis-agent genesis-agent.hcl
 ```
 
 #### Genesis rate quotas

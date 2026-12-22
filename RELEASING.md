@@ -23,14 +23,15 @@ You need Bash, Git, jq, [mise](https://mise.jdx.dev) and its `just`, the
    `just test`, commits, and fast-forwards your branch. If a check fails, your
    checkout stays as it was. Image tags and digests do not change.
 
-3. Wait for **CI OK** on `sandbox`, then fast-forward `develop` to that commit.
+3. Fast-forward `develop` to that commit.
 
    ```sh
    git push origin sandbox:develop
    ```
 
    On `develop`, CI tests the published application images. On `sandbox` it tests
-   the application revision in `scripts/ci/development-app-revision`.
+   the application revision in `scripts/ci/development-app-revision`. The run on
+   `develop` is the one that gates the release.
 
 4. Wait for **CI OK** on `develop`, then publish.
 
@@ -45,6 +46,10 @@ workflow packages the charts, attests them, publishes the GitHub release and its
 the recipe fast-forwards `main`.
 
 Each version must be the next patch, minor or major version after the latest tag.
+
+**First release only:** GitHub starts a workflow only when its file is on `main`. Once
+`develop` has **CI OK**, run `git push origin origin/develop:refs/heads/main` before `just release`. This
+publishes nothing.
 
 ## An application release
 
@@ -85,8 +90,8 @@ Charts from an application release have no attestation.
 
 ## Repository settings
 
-- `main` is the default branch, because GitHub starts `release.yml` only once it is
-  there. The operator needs permission to push to `main` directly.
+- Keep `main` as the default branch. The operator needs permission to push to it
+  directly.
 - Require signed commits and linear history on `main` and `develop`, and refuse force
   pushes and deletions.
 - Protect `v*` tags from updates and deletion.

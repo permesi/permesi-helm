@@ -90,7 +90,7 @@ jobs:
           WEB_DIGEST: ${{ steps.meta.outputs.web_digest }}
         run: |
           set -euo pipefail
-          python3 -m pip install PyYAML==6.0.3
+          python3 -m pip install -r scripts/ci/requirements.txt
           app="$RUNNER_TEMP/release-app"
           git init -q "$app"
           url=https://github.com/permesi/permesi.git

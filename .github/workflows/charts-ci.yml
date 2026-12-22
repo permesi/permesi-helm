@@ -59,7 +59,7 @@ jobs:
 
       - name: Validate release and verifier contracts
         run: |
-          python3 -m pip install PyYAML==6.0.3
+          python3 -m pip install -r scripts/ci/requirements.txt
           python3 scripts/ci/check-release-fixture.py
           python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
           python3 scripts/ci/test-release.py
@@ -115,7 +115,7 @@ jobs:
 
       - name: Test chart consumer contracts
         run: |
-          uv pip install PyYAML==6.0.3
+          uv pip install -r scripts/ci/requirements.txt
           python3 scripts/ci/test-chart-contracts.py -v
 
       - name: Resolve chart test mode
@@ -301,7 +301,7 @@ jobs:
       - name: Resolve qualification revision
         id: fixture
         run: |
-          python3 -m pip install PyYAML==6.0.3
+          python3 -m pip install -r scripts/ci/requirements.txt
           args=()
           if [[ "$DEVELOPMENT" == true ]]; then args+=(--development); fi
           python3 scripts/ci/check-release-fixture.py "${args[@]}" --github-output "$GITHUB_OUTPUT"

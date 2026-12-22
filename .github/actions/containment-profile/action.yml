@@ -54,7 +54,7 @@ runs:
     - name: Verify the current and previous manifests and build the admission client
       shell: bash
       run: |
-        python3 -m pip install PyYAML==6.0.3
+        python3 -m pip install -r scripts/ci/requirements.txt
         cargo build --locked --release --manifest-path scripts/quickstart/admission/Cargo.toml --target-dir "$RUNNER_TEMP/admission"
         python3 scripts/ci/load-candidate-archives.py
         jq -r '"OPENBAO_IMAGE=" + (.openbao | .repository + "@" + .digest), "POSTGRES_IMAGE=" + (.postgresql | .repository + "@" + .digest)' scripts/quickstart/openbao-images.json >> "$GITHUB_ENV"

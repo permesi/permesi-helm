@@ -4,7 +4,7 @@ default:
 
 # Check the charts and the release scripts locally, without a cluster
 test:
-    mise x helm@3.16.4 uv@latest -- uv run --no-project --python 3.12 --with PyYAML==6.0.3 bash scripts/ci/test-local.sh
+    mise x helm@3.16.4 uv@latest -- uv run --no-project --python 3.12 --with-requirements scripts/ci/requirements.txt bash scripts/ci/test-local.sh
 
 # Bump the patch version, test it and commit it
 bump: (_bump "patch")

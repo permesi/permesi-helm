@@ -12,19 +12,14 @@ on:
       - .github/workflows/release-bump-pr.yml
       - .ct.yaml
       - .github/workflows/charts-ci.yml
+      - .github/workflows/release.yml
+      - .github/scripts/**
+      - .justfile
   push:
     branches:
       - main
+      - develop
       - sandbox
-    paths:
-      - charts/**
-      - docs/examples/**
-      - scripts/quickstart/**
-      - scripts/ci/**
-      - scripts/bump-release.sh
-      - .github/workflows/release-bump-pr.yml
-      - .ct.yaml
-      - .github/workflows/charts-ci.yml
   workflow_dispatch:
 
 permissions:
@@ -68,6 +63,8 @@ jobs:
           python3 scripts/ci/check-release-fixture.py
           python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
           python3 scripts/ci/test-release.py
+          bash scripts/ci/test-release-bump.sh
+          bash scripts/ci/test-release-develop.sh
           python3 -m unittest discover -s scripts/quickstart/tests -p 'test_*.py' -v
 
   lint:
@@ -288,9 +285,9 @@ jobs:
     if: needs.lint.outputs.real_deps_needed == 'true'
     timeout-minutes: 120
     env:
-      # Validate actual release pins on main. Branches and PR merge refs exercise
+      # Validate actual release pins on develop and main. Other branches and PR merge refs exercise
       # the explicitly paired application without publishing or trusting PR artifacts.
-      DEVELOPMENT: ${{ github.ref != 'refs/heads/main' }}
+      DEVELOPMENT: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -389,3 +386,24 @@ jobs:
           python3 scripts/quickstart/tests/real-packaged-stack.py \
             --context "$(kubectl config current-context)" --app-source "$QS_APP_SOURCE" --fixture "$QS_FIXTURE" \
             --admission-bin "$RUNNER_TEMP/quickstart-admission/release/quickstart-admission"
+
+  # The release checks this one job on develop.
+  ci-ok:
+    name: CI OK
+    if: always() && github.event_name != 'pull_request'
+    needs:
+      - release-contracts
+      - lint
+      - install
+      - kind-smoke
+      - real-dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require every job to have succeeded
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: $RESULTS"
+          for result in $RESULTS; do
+            [[ "$result" == success ]] || { echo "::error::A required job finished with '$result'."; exit 1; }
+          done

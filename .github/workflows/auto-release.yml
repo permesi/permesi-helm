@@ -1,12 +1,8 @@
 ---
 name: Auto Release
 
+# Finishes the app release that Release Bump PR starts. Other releases use release.yml.
 on:
-  workflow_run:
-    workflows:
-      - Charts CI
-    types:
-      - completed
   workflow_dispatch:
     inputs:
       head_sha:
@@ -20,24 +16,14 @@ permissions:
 
 jobs:
   release:
-    if: >-
-      (
-        github.event_name == 'workflow_run' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        (
-          github.event.workflow_run.event == 'push' ||
-          github.event.workflow_run.event == 'workflow_dispatch'
-        ) &&
-        github.event.workflow_run.head_branch == 'main'
-      ) ||
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Resolve the trusted main revision
         id: target
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUESTED: ${{ inputs.head_sha || github.event.workflow_run.head_sha }}
+          REQUESTED: ${{ inputs.head_sha }}
         run: |
           set -euo pipefail
           sha="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"

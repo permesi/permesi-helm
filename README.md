@@ -74,9 +74,8 @@ example value files:
 In the recommended profile the chart runs an OpenBao Agent beside each backend.
 The Agent logs in with the pod's Kubernetes identity, or optionally with AppRole.
 It proxies OpenBao on a Unix socket (`/var/run/secrets/openbao/agent.sock` by
-default) and renders the TLS
-bundle into memory, so no application TLS key or AppRole credential is stored in
-a Kubernetes Secret. The projected token's audience defaults to `openbao` and has
+default) and renders the TLS bundle into memory, so no application TLS key or
+AppRole credential is stored in a Kubernetes Secret. The projected token's audience defaults to `openbao` and has
 to match the OpenBao Kubernetes roles. The backends can also log in to OpenBao
 themselves (`openbao.authMethod: kubernetes`); that mode does not render the TLS
 files.
@@ -104,15 +103,10 @@ schema upgrades and releases.
 Run the checks that need no cluster before pushing:
 
 ```bash
-for chart in charts/* scripts/quickstart/chart; do helm unittest "$chart"; done
-python3 scripts/ci/check-release-fixture.py
-python3 -m unittest discover -s scripts/ci -p 'test_*.py'
-python3 scripts/ci/test-release.py
-python3 -m unittest discover -s scripts/quickstart/tests -p 'test_*.py'
-python3 scripts/ci/test-chart-contracts.py
+just test
 ```
 
-They need Helm with the `helm-unittest` plugin, and Python 3.12 with PyYAML.
+It needs [mise](https://mise.jdx.dev), `just` and the `helm-unittest` plugin.
 
 `Charts CI` runs the same checks, lints and installs every chart with
 chart-testing, and installs the quickstart against a real PostgreSQL and
@@ -136,10 +130,5 @@ the image pins and `scripts/quickstart/lock.json` together. Once that change is
 on `main` and `Charts CI` passes, `Auto Release` creates the release and
 `Publish Charts` pushes the charts to `oci://ghcr.io/permesi/charts`.
 
-For a change to the charts alone:
-
-```bash
-scripts/bump-release.sh --chart-only X.Y.Z
-```
-
-See [release and image identity](docs/operations.md#10-release-and-image-identity).
+A change to the charts alone goes through `sandbox` and `develop`, and is published
+with `just bump` and `just release`. See [RELEASING.md](RELEASING.md) and [release and image identity](docs/operations.md#10-release-and-image-identity).

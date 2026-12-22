@@ -439,7 +439,7 @@ for sandbox pushes and pull requests. Update this full SHA when a chart requires
 new application or SQL contract. The commit must be available in `permesi/permesi`.
 CI builds all three OCI images from that clean checkout, checks their manifest
 digests through Kind's container runtime and installs a temporary chart copy with
-those images and the same revision's SQL. Main uses the published release lock.
+those images and the same revision's SQL. `develop` and `main` use the published release lock.
 
 The packaged install verifies both backend replicas,
 their build commits and the running manifest digests, then repeats installation

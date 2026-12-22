@@ -1,0 +1,153 @@
+---
+name: Release
+
+# The operator dispatches the tested develop commit with just release.
+on:
+  workflow_dispatch:
+    inputs:
+      expected_sha:
+        description: Full SHA of the tested develop commit
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: Guard and package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the commit can be released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF" != refs/heads/develop || "$GITHUB_SHA" != "$EXPECTED_SHA" ||
+                "$(git rev-parse HEAD)" != "$EXPECTED_SHA" ]]; then
+            echo "::error::Dispatch on develop with its expected SHA. If develop moved, check CI again."
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor origin/main "$GITHUB_SHA"; then
+            echo "::error::Develop must contain main before releasing."
+            exit 1
+          fi
+          version="$(bash .github/scripts/chart-version.sh)"
+          git tag --list 'v*' | bash .github/scripts/next-version.sh "$version"
+          bash .github/scripts/ci-ok-status.sh "$GITHUB_REPOSITORY" "$GITHUB_SHA"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.16.4
+
+      - name: Package the charts
+        env:
+          VERSION: ${{ steps.check.outputs.version }}
+        run: |
+          set -euo pipefail
+          helm dependency build charts/permesi-stack
+          for chart in genesis permesi permesi-stack web; do
+            helm package "charts/$chart" --destination dist
+          done
+          cd dist
+          sha256sum -- {genesis,permesi,permesi-stack,web}-"$VERSION".tgz | tee SHA256SUMS
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: charts
+          path: dist/*
+          overwrite: true
+          if-no-files-found: error
+
+  release:
+    name: GitHub release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: package
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.package.outputs.version }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: charts
+          path: dist
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: dist/*.tgz
+
+      - name: Write the release notes
+        run: |
+          set -euo pipefail
+          previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "v$VERSION" "$GITHUB_SHA")"
+          app="$(awk '/^appVersion:/{print $2}' charts/permesi-stack/Chart.yaml)"
+          {
+            echo "Charts \`permesi\`, \`genesis\`, \`web\` and \`permesi-stack\` $VERSION for Permesi $app,"
+            echo "published to \`oci://ghcr.io/permesi/charts\`."
+            printf '\n## Changes\n\n'
+            git log --no-merges --format='- %s (%h)' "$previous..$GITHUB_SHA" | grep -vE '^- Bump version to ' ||
+              echo '- Only the version bump.'
+            printf '\n**Full changelog**: https://github.com/%s/compare/%s...v%s\n' "$GITHUB_REPOSITORY" "$previous" "$VERSION"
+          } | tee "$RUNNER_TEMP/notes.md"
+
+      - name: Publish and verify the GitHub release
+        run: bash .github/scripts/github-release.sh
+
+  charts:
+    name: Publish to GHCR
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: [package, release]
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: charts
+          path: dist
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.16.4
+
+      - name: Publish or verify the charts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.package.outputs.version }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$GH_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash .github/scripts/publish-charts.sh "$VERSION"

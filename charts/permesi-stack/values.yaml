@@ -16,24 +16,24 @@ permesi:
   enabled: true
   image:
     repository: ghcr.io/permesi/permesi
-    tag: 0.6.5  # managed-by-release-bot
-    digest: "sha256:92551e5a68176de619b248d46b389531f1f6bb5c159637fa542ec0621e7646a4"  # managed-by-release-bot
+    tag: 0.6.6  # managed-by-release-bot
+    digest: "sha256:429ff5daca806a4eff544da2c73f93dd45645e9b29990898aabf4e97cfc754bb"  # managed-by-release-bot
     pullPolicy: IfNotPresent
 
 genesis:
   enabled: true
   image:
     repository: ghcr.io/permesi/genesis
-    tag: 0.6.5  # managed-by-release-bot
-    digest: "sha256:cc340b639356082f766878c2e137b14370c6fc7d146694dfa51d801019f85b3e"  # managed-by-release-bot
+    tag: 0.6.6  # managed-by-release-bot
+    digest: "sha256:3bd6c42f70ad5d155de2d3196f91b38bf4bb42385788eb9fb33493b5dcd2fb71"  # managed-by-release-bot
     pullPolicy: IfNotPresent
 
 web:
   enabled: true
   image:
     repository: ghcr.io/permesi/web
-    tag: 0.6.5  # managed-by-release-bot
-    digest: "sha256:32e9443719296645db81eab11cb5d014882f25d60bf808464a46044401ee0a99"  # managed-by-release-bot
+    tag: 0.6.6  # managed-by-release-bot
+    digest: "sha256:08b0b3eb923710bbf1273f952eacad38f7f090707378c1da976c762e28cada4f"  # managed-by-release-bot
     pullPolicy: IfNotPresent
 
 # Optional disposable development infrastructure. Use examples/quickstart.yaml:

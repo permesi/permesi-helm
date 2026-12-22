@@ -1,0 +1,625 @@
+#!/usr/bin/env python3
+"""Qualify both Agent login methods with real services on a disposable kind cluster.
+
+The quickstart OpenBao has no TLS, which the delivery helper refuses. This driver
+therefore creates its own PostgreSQL and TLS OpenBao, applies the application's
+OpenTofu module unchanged, and installs both service charts with two replicas.
+
+Scenarios are independent and may run at the same time in separate namespaces:
+  kubernetes  default login: first start, Agent restart and pod replacement
+  restarts  first start, container restarts and pod replacement, production TTLs
+  relogin   re-login at the token cap and certificate renewal
+  outage    delivery stops until Agents need a login, then returns
+  cap       the issuer token reaches its cap; installs through permesi-stack
+The first uses Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
+The last three shorten TTLs on their own OpenBao only.
+
+Needs kubectl, helm, bao, tofu, openssl and podman or docker on the kind host. Only
+this invocation's namespace and ClusterRoleBinding are removed. Credentials are never printed.
+"""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import tarfile
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[3]
+SERVICES = ("permesi", "genesis")
+HOSTS = {"permesi": "auth.permesi.localhost", "genesis": "genesis.permesi.localhost"}
+SPENT = "error looking up wrapped secret ID"
+START = time.monotonic()
+FAILED = []
+
+
+def run(command, check=True, **kwargs):
+    result = subprocess.run([str(part) for part in command], capture_output=True, text=True, **kwargs)
+    if check and result.returncode:
+        raise RuntimeError(f"{Path(str(command[0])).name} {command[1]} failed (exit {result.returncode}); output withheld")
+    return result if not check else result.stdout.strip()
+
+
+def report(kind, message):
+    print(f"[{time.monotonic() - START:4.0f}s] {kind}: {message}", flush=True)
+
+
+def check(ok, message):
+    report("PASS" if ok else "FAIL", message)
+    if not ok:
+        FAILED.append(message)
+
+
+def wait(probe, seconds, message):
+    """Record a check that must become true in time, and return its value."""
+    deadline = time.monotonic() + seconds
+    while True:
+        value = probe()
+        if value or time.monotonic() > deadline:
+            check(bool(value), message)
+            return value
+        time.sleep(1)
+
+
+class Stack:
+    def __init__(self, args, work):
+        self.args, self.work = args, work
+        self.k = ["kubectl", "--context", args.context, "-n", args.namespace]
+        self.root_token = secrets.token_hex(16)
+        self.forward = None
+        self.kubernetes = args.scenario == "kubernetes"
+        self.reviewer = args.namespace + "-reviewer"
+
+    def kube(self, *arguments, **kwargs):
+        return run([*self.k, *arguments], **kwargs)
+
+    def get(self, *arguments):
+        return json.loads(self.kube("get", *arguments, "-o", "json"))
+
+    def bao(self, *arguments, token=None, check=True, **kwargs):
+        return run(["bao", *arguments], check=check, env=self.environment(token or self.root_token), **kwargs)
+
+    def environment(self, token):
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(("BAO_", "VAULT_", "TF_"))}
+        clean["HOME"] = str(self.work)  # no operator token file
+        for prefix in ("BAO", "VAULT"):
+            clean.update({f"{prefix}_ADDR": self.address, f"{prefix}_TOKEN": token,
+                          f"{prefix}_CACERT": str(self.work / "ca.pem")})
+        return clean
+
+    def apply(self, *objects):
+        self.kube("apply", "-f", "-", input=json.dumps({"apiVersion": "v1", "kind": "List", "items": list(objects)}))
+
+    # --- fixture ---------------------------------------------------------------
+
+    def certificates(self):
+        ca, key = self.work / "ca.pem", self.work / "ca.key"
+        run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+             "-days", "2", "-subj", "/CN=fixture", "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+             "-keyout", key, "-out", ca])
+        run(["openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj",
+             "/CN=openbao", "-keyout", self.work / "tls.key", "-out", self.work / "tls.csr"])
+        extensions = self.work / "ext"
+        extensions.write_text("subjectAltName=DNS:openbao,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+                              "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
+        run(["openssl", "x509", "-req", "-in", self.work / "tls.csr", "-CA", ca, "-CAkey", key, "-CAcreateserial",
+             "-days", "2", "-extfile", extensions, "-out", self.work / "tls.crt"])
+
+    def dependencies(self):
+        """Start PostgreSQL and OpenBao with synthetic credentials."""
+        self.certificates()
+        source = self.work / "source"
+        source.mkdir()
+        archive = self.work / "source.tar"
+        run(["git", "-C", self.args.app_source, "archive", "-o", archive, self.args.app_revision,
+             "db/sql", "openbao/contrib/opentofu", "scripts/admission-authority",
+             "scripts/openbao-agent-secret-id-issuer.py"])
+        with tarfile.open(archive) as tar:
+            tar.extractall(source, filter="data")
+        self.source = source
+        self.owners = {service: secrets.token_hex(16) for service in SERVICES}
+        files = {path.name: path.read_text() for path in (source / "db/sql").glob("*.sql")}
+        init = (source / "openbao/contrib/opentofu/tests/live_postgres_init.sh").read_text()
+        images = {name: f"{image['repository']}@{image['digest']}" for name, image in json.loads(
+            (ROOT / "scripts/quickstart/openbao-images.json").read_text()).items()}
+
+        def meta(name):
+            return {"name": name, "labels": {"app": name}}
+
+        def service(name, port):
+            return {"apiVersion": "v1", "kind": "Service", "metadata": meta(name),
+                    "spec": {"selector": {"app": name}, "ports": [{"port": port}]}}
+
+        def config(name, data):
+            return {"apiVersion": "v1", "kind": "ConfigMap", "metadata": meta(name), "data": data}
+
+        def secret(name, data):
+            return {"apiVersion": "v1", "kind": "Secret", "metadata": meta(name), "stringData": data}
+
+        def pod(name, container, volumes):
+            return {"apiVersion": "v1", "kind": "Pod", "metadata": meta(name), "spec": {
+                # Only OpenBao, as the token reviewer, gets a service-account token.
+                "automountServiceAccountToken": name == "openbao" and self.kubernetes,
+                "terminationGracePeriodSeconds": 1,
+                "containers": [{"name": name, **container}], "volumes": volumes}}
+
+        openbao_config = (
+            'listener "tcp" {\n  address = "0.0.0.0:8200"\n  tls_cert_file = "/tls/tls.crt"\n'
+            '  tls_key_file = "/tls/tls.key"\n}\n'
+            'audit "file" "file" {\n  options {\n    file_path = "/tmp/audit.log"\n  }\n}\n')
+        self.apply(
+            config("sql", files), config("sql-init", {"00-init.sh": init}),
+            config("openbao-config", {"server.hcl": openbao_config}),
+            config("openbao-ca", {"ca.crt": (self.work / "ca.pem").read_text()}),
+            secret("openbao-tls", {name: (self.work / name).read_text() for name in ("tls.crt", "tls.key")}),
+            secret("fixture", {"root": self.root_token, "admin": secrets.token_hex(16), **self.owners}),
+            service("postgres", 5432), service("openbao", 8200),
+            pod("postgres", {"image": images["postgresql"], "env": [
+                {"name": env, "valueFrom": {"secretKeyRef": {"name": "fixture", "key": key}}} for env, key in (
+                    ("POSTGRES_PASSWORD", "admin"), ("PERMESI_DB_OWNER_PASSWORD", "permesi"),
+                    ("GENESIS_DB_OWNER_PASSWORD", "genesis"))] + [
+                {"name": "PGDATA", "value": "/tmp/data"}],
+                "readinessProbe": {"periodSeconds": 1, "exec": {"command": [
+                    "psql", "-h", "127.0.0.1", "-U", "postgres", "-d", "permesi", "-c", "select 1"]}},
+                "volumeMounts": [{"name": "sql", "mountPath": "/db/sql"},
+                                 {"name": "init", "mountPath": "/docker-entrypoint-initdb.d"}]},
+                [{"name": "sql", "configMap": {"name": "sql"}}, {"name": "init", "configMap": {"name": "sql-init"}}]),
+            pod("openbao", {"image": images["openbao"], "env": [{"name": "BAO_DEV_ROOT_TOKEN_ID", "valueFrom": {
+                "secretKeyRef": {"name": "fixture", "key": "root"}}}],
+                # Development mode prints the root token, so its output is discarded.
+                "command": ["sh", "-c", "exec bao server -dev -dev-no-store-token -dev-listen-address=127.0.0.1:8300"
+                            " -config=/config/server.hcl >/dev/null 2>&1"],
+                "readinessProbe": {"periodSeconds": 1, "tcpSocket": {"port": 8200}},
+                "volumeMounts": [{"name": "config", "mountPath": "/config"}, {"name": "tls", "mountPath": "/tls"}]},
+                [{"name": "config", "configMap": {"name": "openbao-config"}},
+                 {"name": "tls", "secret": {"secretName": "openbao-tls"}}]))
+        self.kube("wait", "--for=condition=Ready", "pod/postgres", "pod/openbao", "--timeout=240s")
+        # Readiness reaches the Service after a short delay.
+        self.kube("exec", "openbao", "--", "sh", "-c",
+                  "for i in $(seq 60); do nc -z -w 1 postgres 5432 && exit 0; sleep 1; done; exit 1")
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", 0))
+            port = probe.getsockname()[1]
+        self.address = f"https://127.0.0.1:{port}"
+        self.forward = subprocess.Popen([*self.k, "port-forward", "pod/openbao", f"{port}:8200"],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(60):
+            if self.bao("status", check=False).returncode == 0:
+                return
+            time.sleep(.5)
+        raise RuntimeError("OpenBao did not become reachable")
+
+    def provision(self):
+        """Apply the released module, then the records that operators create."""
+        self.bao("secrets", "disable", "secret/")
+        self.bao("secrets", "enable", "-path=transit/opentofu", "transit")
+        self.bao("write", "-f", "transit/opentofu/keys/permesi-state")
+        module = self.source / "openbao/contrib/opentofu"
+        env = self.environment(self.root_token)
+        env.update({"TF_VAR_database_host": "postgres", "TF_VAR_database_sslmode": "disable"})
+        env.update({f"TF_VAR_{name}_database_password": password for name, password in self.owners.items()})
+        providers = Path(self.args.app_source) / "openbao/contrib/opentofu/.terraform/providers"
+        plugins = [f"-plugin-dir={providers.resolve()}"] if providers.is_dir() else []
+        run(["tofu", "init", "-input=false", "-lockfile=readonly", *plugins], cwd=module, env=env)
+        run(["tofu", "apply", "-auto-approve", "-input=false"], cwd=module, env=env)
+        key = run(["openssl", "rand", "-base64", "32"])
+        self.bao("kv", "put", "-mount=secret/permesi", "email-outbox", "-",
+                 input=json.dumps({"active_kid": "test", "keys": {"test": key}}))
+        run([self.source / "scripts/admission-authority", "initialize", "1"], env=env)
+        for service in SERVICES:
+            role = f"{service}-agent"
+            ids = {name: self.bao("read", "-field=role_id", f"auth/approle/role/{path}/role-id")
+                   for name, path in (("agent", role), ("issuer", role + "-secret-id-issuer"))}
+            self.apply({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": f"{service}-openbao-role-ids"},
+                        "stringData": ids})
+        policies = [f"-policy={service}-agent-secret-id-issuer-bootstrap" for service in SERVICES]
+        self.operator = self.bao("token", "create", "-orphan", "-no-default-policy", "-ttl=2h", "-field=token", *policies)
+
+    def enable_kubernetes_auth(self):
+        """Create the reviewer and roles from the installation guide, sections 3.1 and 3.2."""
+        self.kube("create", "clusterrolebinding", self.reviewer, "--clusterrole=system:auth-delegator",
+                  f"--serviceaccount={self.args.namespace}:default")
+        self.bao("auth", "enable", "kubernetes")
+        self.bao("write", "auth/kubernetes/config", "kubernetes_host=https://kubernetes.default.svc:443")
+        for service in SERVICES:
+            self.bao("write", f"auth/kubernetes/role/{service}", f"bound_service_account_names={service}",
+                     f"bound_service_account_namespaces={self.args.namespace}", "audience=openbao",
+                     f"token_policies={service},{service}-agent", "token_type=service",
+                     "token_no_default_policy=true", "token_ttl=1h", "token_max_ttl=4h")
+
+    # --- charts ----------------------------------------------------------------
+
+    def helm(self, release, chart, values):
+        path = self.work / f"{release}.json"
+        path.write_text(json.dumps(values))
+        run(["helm", "--kube-context", self.args.context, "-n", self.args.namespace, "upgrade", "--install",
+             release, chart, "-f", path])
+
+    def install(self, ttl="24h", umbrella=False):
+        components = {}
+        for service in SERVICES:
+            source = {"existingSecret": f"{service}-openbao-role-ids"}
+            values = {
+                "fullnameOverride": service, "replicaCount": 2, "serviceAccount": {"automount": False},
+                "database": {"allowUnverifiedTls": True, "dsn": {
+                    "value": f"postgres://placeholder@postgres:5432/{service}?sslmode=disable"}},
+                "openbao": {"agent": {
+                    "enabled": True, "address": "https://openbao:8200", "ca": {"existingConfigMap": "openbao-ca"},
+                    "auth": {"method": "approle", "approle": {
+                        "roleId": {**source, "key": "agent"}, "issuer": {"roleId": {**source, "key": "issuer"}}}},
+                    "pki": {"role": f"{service}-runtime", "commonName": HOSTS[service],
+                            "dnsNames": [HOSTS[service]], "ttl": ttl}}}}
+            if self.kubernetes:
+                # No method: this is the chart's default login.
+                values["openbao"]["agent"]["auth"] = {"role": service}
+            if service == "permesi":
+                values["smtp"] = {"host": "mail.example.test", "from": "signup@example.test"}
+                values["admission"] = {"issuer": "https://genesis.permesi.localhost", "audience": "permesi"}
+            else:
+                values["admissionSigningVersion"] = 1
+                values["extraEnv"] = [
+                    {"name": "GENESIS_ADMISSION_ISS", "value": "https://genesis.permesi.localhost"},
+                    {"name": "GENESIS_ADMISSION_AUD", "value": "permesi"}]
+            components[service] = values
+        if not umbrella:
+            for service, values in components.items():
+                self.helm(service, self.args.charts_dir / service, values)
+            return
+        # Build the dependencies in a copy, away from the checkout's lock file.
+        charts = self.work / "stack"
+        shutil.copytree(self.args.charts_dir, charts / "charts", ignore=shutil.ignore_patterns("Chart.lock", "*.tgz"))
+        shutil.copytree(ROOT / "scripts/quickstart/chart", charts / "scripts/quickstart/chart")
+        run(["helm", "dependency", "build", charts / "charts/permesi-stack"])
+        self.helm("permesi", charts / "charts/permesi-stack", {**components, "web": {"enabled": False}})
+
+    def pods(self, service):
+        return [pod for pod in self.get("pods", "-l", f"app.kubernetes.io/name={service}")["items"]
+                if not pod["metadata"].get("deletionTimestamp")]
+
+    def all_pods(self):
+        return {pod["metadata"]["name"]: pod for service in SERVICES for pod in self.pods(service)}
+
+    def bootstrap(self):
+        return run([ROOT / "scripts/openbao-issuer-bootstrap.py", "--context", self.args.context, "--namespace",
+                    self.args.namespace, "--permesi-deployment", "permesi", "--genesis-deployment", "genesis"],
+                   check=False, env=self.environment(self.operator))
+
+    def inside(self, pod, container, script, check=True):
+        return self.kube("exec", pod, "-c", container, "--", "sh", "-c", script, check=check)
+
+    def login(self, pod):
+        """Identify the Agent's current login. The proxy hides the token's ID and accessor."""
+        result = self.inside(pod, "openbao-agent", "bao token lookup -format=json"
+                             " -address=unix:///var/run/secrets/openbao/agent.sock", check=False)
+        return json.loads(result.stdout)["data"]["issue_time"] if result.returncode == 0 else ""
+
+    def logins(self):
+        names = list(self.all_pods())
+        with ThreadPoolExecutor() as pool:
+            return dict(zip(names, pool.map(self.login, names)))
+
+    def waiting(self):
+        """Name the pods whose issuer Agent waits for a bootstrap wrapper."""
+        names = [name for name, pod in self.all_pods().items()
+                 if "running" in status(pod, "openbao-issuer-agent").get("state", {})]
+        ask = lambda name: self.inside(name, "openbao-issuer-agent",
+                                       "sh /openbao/config/receive-bootstrap.sh status", check=False).stdout.strip()
+        with ThreadPoolExecutor() as pool:
+            return {name for name, answer in zip(names, pool.map(ask, names)) if answer == "waiting"}
+
+    def certificates_served(self):
+        """Read each pod's leaf expiry and serial from the bundle that the Agent wrote."""
+        out = {}
+        for name, pod in self.all_pods().items():
+            service = pod["metadata"]["labels"]["app.kubernetes.io/name"]
+            bundle = self.inside(name, "openbao-agent", f"sed -n '/BEGIN CERT/,/END CERT/p;/END CERT/q'"
+                                 f" /var/run/{service}/tls/bundle.pem", check=False).stdout
+            if "BEGIN CERT" in bundle:
+                out[name] = run(["openssl", "x509", "-noout", "-serial"], input=bundle)
+        return out
+
+    def kill(self, pod, container):
+        """Stop one container through the node runtime; the service images have no shell."""
+        run([self.args.node_runtime, "exec", pod["spec"]["nodeName"], "crictl", "stop", "--timeout", "10",
+             status(pod, container)["containerID"].split("//")[1]])
+
+    def audit(self):
+        lines = self.kube("exec", "openbao", "--", "cat", "/tmp/audit.log").splitlines()
+        return [json.loads(line) for line in lines]
+
+    def database_users(self, service):
+        query = f"select r.rolname from pg_roles r join pg_auth_members m on m.member=r.oid where m.roleid='{service}_runtime'::regrole and r.rolcanlogin and r.rolname like 'v-%'"
+        return set(self.kube("exec", "postgres", "--", "psql", "-U", "postgres", "-tAc", query).split())
+
+
+def status(pod, container):
+    group = pod.get("status", {})
+    return next((item for item in group.get("containerStatuses", []) + group.get("initContainerStatuses", [])
+                 if item["name"] == container), {})
+
+
+def restarts(pod, container):
+    return status(pod, container).get("restartCount", 0)
+
+
+def ready(pod):
+    return any(c["type"] == "Ready" and c["status"] == "True" for c in pod.get("status", {}).get("conditions", []))
+
+
+def application(pod):
+    return pod["spec"]["containers"][0]["name"]
+
+
+def all_ready(stack, count=4):
+    current = stack.all_pods().values()
+    return len(current) == count and all(map(ready, current))
+
+
+def first_start(stack, ttl="24h", umbrella=False):
+    stack.install(ttl, umbrella)
+    wait(lambda: len(stack.waiting()) == 4, 240, "four pods run their issuer Agent and wait for a bootstrap wrapper")
+    time.sleep(4)
+    check(all(not status(pod, name).get("started") and "running" not in status(pod, name).get("state", {})
+              for pod in stack.all_pods().values() for name in ("openbao-secret-id", "openbao-agent", application(pod))),
+          "delivery, workload Agent and application do not start before bootstrap")
+    check(stack.bootstrap().returncode == 0, "the bootstrap script serves all four pods with a bootstrap-only token")
+    wait(lambda: all_ready(stack), 180, "both services become Ready with two replicas each")
+
+
+def scenario_kubernetes(stack):
+    stack.enable_kubernetes_auth()
+    stack.install()
+    wait(lambda: all_ready(stack), 180, "both services become Ready with Kubernetes login and no bootstrap")
+    pods = stack.all_pods()
+    check(all([c["name"] for c in pod["spec"]["initContainers"]] == ["openbao-agent"] and
+              not any(v["name"] in ("openbao-secret-id", "openbao-issuer", "openbao-issuer-scratch",
+                                    "openbao-issuer-role-id", "openbao-agent-role-id") for v in pod["spec"]["volumes"])
+              for pod in pods.values()), "Kubernetes mode runs no AppRole container and mounts no AppRole volume")
+    victims = [stack.pods(service)[0] for service in SERVICES]
+    names, logins = [pod["metadata"]["name"] for pod in victims], stack.logins()
+    for pod in victims:
+        stack.kill(pod, "openbao-agent")
+    wait(lambda: all(stack.login(n) not in ("", logins[n]) for n in names) and all_ready(stack), 90,
+         "a restarted Agent logs in again with its projected token")
+    stack.kube("delete", "pod", *names, "--wait=false")
+    wait(lambda: all_ready(stack) and not set(names) & set(stack.all_pods()), 120, "replacement pods become Ready")
+    paths = [e["request"]["path"] for e in stack.audit() if e["type"] == "response" and not e.get("error")]
+    check(paths.count("auth/kubernetes/login") >= 8 and "auth/approle/login" not in paths,
+          "every Agent login used Kubernetes auth")
+
+
+def scenario_restarts(stack):
+    first_start(stack)
+    pods = stack.all_pods()
+    check(all(not any("projected" in volume for volume in pod["spec"]["volumes"]) for pod in pods.values()),
+          "no pod has a projected service-account token")
+    check("kubernetes/" not in json.loads(stack.bao("auth", "list", "-format=json")),
+          "OpenBao has no Kubernetes auth mount")
+    again = stack.bootstrap()
+    check(again.returncode == 0 and not again.stdout, "a repeated bootstrap run changes nothing")
+    victims = [stack.pods(service)[0] for service in SERVICES]
+    names = [pod["metadata"]["name"] for pod in victims]
+    refused = stack.kube("exec", "-i", names[0], "-c", "openbao-issuer-agent", "--", "sh",
+                         "/openbao/config/receive-bootstrap.sh", "another-uid", input="x", check=False)
+    check(refused.returncode == 3, "a pod refuses a wrapper meant for another pod UID")
+
+    def restarted(container, before, count=1):
+        now = stack.all_pods()
+        return all(restarts(now[name], container) >= restarts(before[name], container) + count for name in names)
+
+    before, logins = stack.all_pods(), stack.logins()
+    for pod in victims:
+        stack.kill(pod, application(pod))
+    wait(lambda: all(restarts(stack.all_pods()[n], application(before[n])) > restarts(before[n], application(before[n]))
+                     for n in names) and all_ready(stack), 120, "application-only restart recovers without a bootstrap")
+    check(stack.logins() == logins, "application-only restart keeps every Agent token")
+
+    before = stack.all_pods()
+    for pod in victims:
+        stack.kill(pod, "openbao-agent")
+    wait(lambda: restarted("openbao-agent", before) and all(stack.login(n) not in ("", logins[n]) for n in names),
+         90, "Agent-only restart logs in with a new wrapped SecretID and no bootstrap")
+    now = stack.all_pods()
+    check(all(restarts(now[n], application(now[n])) == restarts(before[n], application(now[n])) for n in names),
+          "Agent-only restart does not restart the application")
+
+    before, logins = stack.all_pods(), stack.logins()
+    for pod in victims:
+        stack.kill(pod, "openbao-issuer-agent")
+    wait(lambda: restarted("openbao-issuer-agent", before), 60, "a stopped issuer Agent restarts")
+    wait(lambda: stack.waiting() == set(names), 20, "a restarted issuer Agent waits for a new bootstrap wrapper")
+    wait(lambda: all_ready(stack), 10, "pods stay Ready while their issuer Agent waits")
+    check(stack.logins() == logins, "workload Agents keep their tokens while the issuer waits")
+    check(stack.bootstrap().returncode == 0, "bootstrap serves the restarted issuer Agents")
+    check(not stack.waiting() and all_ready(stack), "restarted issuer Agents accept their wrappers")
+
+    stack.kube("delete", "pod", *names, "--wait=false")
+    wait(lambda: len(stack.waiting() - set(names)) == 2, 120,
+         "replacement pods wait for their own bootstrap wrapper")
+    survivors = [p for n, p in stack.all_pods().items() if n in before]
+    check(len(survivors) == 2 and all(map(ready, survivors)), "the other replica stays Ready during replacement")
+    check(stack.bootstrap().returncode == 0, "bootstrap serves the replacement pods")
+    wait(lambda: all_ready(stack), 120, "replaced pods become Ready")
+    audit(stack)
+
+
+def shorten_agent_cap(stack):
+    """Cap Agent logins at 40 seconds. Database leases stay at one hour, so a lease
+    that ends early was ended by its token."""
+    for service in SERVICES:
+        stack.bao("write", f"auth/approle/role/{service}-agent", "token_ttl=20s", "token_max_ttl=40s")
+
+
+def scenario_relogin(stack):
+    shorten_agent_cap(stack)
+    first_start(stack, ttl="100s")
+    logins, leaves = stack.logins(), stack.certificates_served()
+    users = {service: stack.database_users(service) for service in SERVICES}
+    began, before = time.monotonic(), stack.all_pods()
+    check(all(users.values()) and len(leaves) == 4, "recorded database users and served certificates")
+    wait(lambda: all(now and now != logins[name] for name, now in stack.logins().items()), 90,
+         "all four Agents log in again at the token cap")
+    after = stack.all_pods()
+    check(all(restarts(after[n], "openbao-agent") == restarts(before[n], "openbao-agent") for n in before),
+          "re-login happens inside the running Agent")
+    # permesi#59 is observed, not judged.
+    while time.monotonic() - began < 60:
+        time.sleep(1)
+    gone = {service: len(users[service] - stack.database_users(service)) for service in SERVICES}
+    leases = {s: json.loads(stack.bao("list", "-format=json", f"sys/leases/lookup/database/creds/{s}", check=False).stdout or "[]")
+              for s in SERVICES}
+    now = stack.all_pods()
+    report("INFO", "permesi#59: after the re-login, database users revoked "
+           + ", ".join(f"{s} {gone[s]} of {len(users[s])}" for s in SERVICES)
+           + "; application restarts " + ", ".join(f"{s} {sum(restarts(p, s) for p in now.values())}" for s in SERVICES)
+           + "; leases now " + ", ".join(f"{s} {len(leases[s])}" for s in SERVICES))
+    markers = ("database_healthcheck_failed", "openbao_db_lease_renewal_failed", "openbao_token_renewal_failed",
+               "openbao_db_lease_max_ttl_reached", "openbao_token_max_ttl_reached")
+    for name, pod in now.items():
+        logs = stack.kube("logs", name, "-c", application(pod), "--previous", "--tail=300", check=False)
+        state = status(pod, application(pod)).get("lastState", {}).get("terminated", {})
+        report("INFO", f"permesi#59: {application(pod)} previous exit {state.get('exitCode', 'none')}, reason "
+               + (", ".join(m for m in markers if m in logs.stdout) or "none logged"))
+    wait(lambda: all(leaf != leaves.get(name) for name, leaf in stack.certificates_served().items())
+         and time.monotonic() - began > 45, 100, "every certificate is renewed after a re-login")
+
+
+def failed_logins(stack):
+    return sum(1 for entry in stack.audit()
+               if entry["request"]["path"] == "auth/approle/login" and entry.get("error"))
+
+
+def scenario_outage(stack):
+    shorten_agent_cap(stack)
+    first_start(stack)
+    refused = failed_logins(stack)
+    # Revoke the issuer tokens and restart their Agents without a bootstrap. The
+    # workload Agents can still use the last wrapper, then must stop before login.
+    for accessor in json.loads(stack.bao("list", "-format=json", "auth/token/accessors")):
+        lookup = stack.bao("token", "lookup", "-format=json", "-accessor", accessor, check=False)
+        if lookup.returncode == 0 and any(p.endswith("-secret-id-issuer") for p in json.loads(lookup.stdout)["data"]["policies"]):
+            stack.bao("token", "revoke", "-accessor", accessor)
+    for pod in stack.all_pods().values():
+        stack.kill(pod, "openbao-issuer-agent")
+    wait(lambda: len(stack.waiting()) == 4, 60, "every issuer Agent asks for a bootstrap")
+    before = stack.all_pods()
+    outage = lambda s: sum(restarts(p, "openbao-agent") - restarts(before.get(n, {}), "openbao-agent")
+                           for n, p in stack.all_pods().items() if application(p) == s)
+    # Five failed logins would lock a role, so wait for at least six failed Agent starts.
+    wait(lambda: all(outage(s) >= 6 for s in SERVICES), 240, "without delivery, Agents exit at least six times per service")
+    current = stack.all_pods()
+    # The current container may have just started, so read the previous one as well.
+    logs = {n: "".join(stack.kube("logs", n, "-c", "openbao-agent", *previous, check=False).stdout
+                       for previous in ([], ["--previous"])) for n in current}
+    check(all(SPENT in text for text in logs.values()), "every Agent log names the spent wrapper")
+    check(not all_ready(stack), "the outage is visible as pods that are not Ready")
+    check(all(restarts(p, name) == restarts(before.get(n, {}), name) for n, p in current.items()
+              for name in ("openbao-secret-id", "openbao-issuer-agent")),
+          "the delivery sidecars keep running while OpenBao refuses them")
+    check(failed_logins(stack) == refused, "the outage caused no failed AppRole login")
+    for service in SERVICES:
+        role = f"auth/approle/role/{service}-agent"
+        secret = stack.bao("write", "-f", "-field=secret_id", role + "/secret-id")
+        role_id = stack.bao("read", "-field=role_id", role + "/role-id")
+        login = stack.bao("write", "-format=json", "auth/approle/login", "-", check=False,
+                          input=json.dumps({"role_id": role_id, "secret_id": secret}))
+        check(login.returncode == 0, f"the {service} role is not locked after the outage")
+
+    for service in SERVICES:
+        stack.bao("write", f"auth/approle/role/{service}-agent", "token_ttl=1h", "token_max_ttl=4h")
+    check(stack.bootstrap().returncode == 0, "bootstrap serves every issuer Agent")
+    wait(lambda: all_ready(stack), 400, "both services recover after delivery returns")
+    audit(stack)
+
+
+def scenario_cap(stack):
+    for service in SERVICES:
+        # In place of 24 hours.
+        stack.bao("write", f"auth/approle/role/{service}-agent-secret-id-issuer",
+                  "token_explicit_max_ttl=60s", "token_period=20s")
+    first_start(stack, umbrella=True)
+    logins, before = stack.logins(), stack.all_pods()
+    wait(lambda: len(stack.waiting()) == 4, 120, "at its cap, every issuer Agent stops and waits again")
+    time.sleep(5)
+    check(all_ready(stack), "pods stay Ready past the issuer cap")
+    check(stack.bootstrap().returncode == 0 and not stack.waiting(), "bootstrap renews the issuers after the cap")
+    after = stack.all_pods()
+    check(stack.logins() == logins and all(restarts(after[n], c["name"]) == restarts(before[n], c["name"])
+          for n in before for c in after[n]["spec"]["initContainers"] + after[n]["spec"]["containers"]),
+          "the issuer cap restarts no container and changes no Agent login")
+    audit(stack)
+
+
+def audit(stack):
+    """Check the server's record of every SecretID request, and the pod logs."""
+    entries = [e for e in stack.audit() if e["type"] == "response" and not e.get("error")
+               and re.search(r"-agent(-secret-id-issuer)?/secret-id$", e["request"]["path"])
+               and "root" not in (e["auth"].get("policies") or [])]
+    check(bool(entries) and all(e.get("response", {}).get("wrap_info") for e in entries),
+          "OpenBao wrapped every SecretID issued outside the root test probes")
+    private = set()
+    logs = ""
+    for name, pod in stack.all_pods().items():
+        for script, container in (("cat /var/run/openbao-issuer/token", "openbao-issuer-agent"),
+                                  ("cat /var/run/openbao-secret-id/wrapped", "openbao-agent")):
+            private.add(stack.inside(name, container, script, check=False).stdout.strip())
+        for container in pod["spec"]["initContainers"] + pod["spec"]["containers"]:
+            for previous in ([], ["--previous"]):
+                logs += stack.kube("logs", name, "-c", container["name"], *previous, check=False).stdout
+    private.discard("")
+    described = json.dumps([stack.get(kind) for kind in ("pods", "secrets", "configmaps", "events")])
+    check(bool(private) and not any(value in logs or value in described for value in private),
+          "no issuer token or wrapper appears in logs or Kubernetes objects")
+
+
+SCENARIOS = {"kubernetes": scenario_kubernetes, "restarts": scenario_restarts, "relogin": scenario_relogin,
+             "outage": scenario_outage, "cap": scenario_cap}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--context", required=True)
+    parser.add_argument("--namespace", required=True, help="absent namespace that starts with qv-approle-")
+    parser.add_argument("--scenario", required=True, choices=tuple(SCENARIOS))
+    parser.add_argument("--app-source", required=True, help="application Git checkout")
+    parser.add_argument("--app-revision", required=True, help="application tag that matches the charts")
+    parser.add_argument("--charts-dir", type=Path, default=ROOT / "charts")
+    parser.add_argument("--node-runtime", default="podman", choices=("podman", "docker"))
+    parser.add_argument("--keep", action="store_true", help="keep the namespace for inspection")
+    args = parser.parse_args()
+    if not args.namespace.startswith("qv-approle-") or not args.context.startswith("kind-"):
+        parser.error("use a kind context and a qv-approle-* namespace")
+    for tool in (["bao", "version"], ["tofu", "version"], ["helm", "version"], ["openssl", "version"]):
+        run(tool)
+    work = Path(tempfile.mkdtemp(prefix="agent-approle-", dir=os.environ.get("TMPDIR")))
+    stack = Stack(args, work)
+    if stack.kube("get", "namespace", args.namespace, "--ignore-not-found", "-o", "name"):
+        parser.error("the namespace already exists")
+    stack.kube("create", "namespace", args.namespace)
+    try:
+        stack.dependencies()
+        stack.provision()
+        stack.kube("label", "namespace", args.namespace, "pod-security.kubernetes.io/enforce=restricted")
+        report("INFO", "fixture ready")
+        SCENARIOS[args.scenario](stack)
+    finally:
+        if stack.forward:
+            stack.forward.terminate()
+            stack.forward.wait()
+        shutil.rmtree(work)
+        if not args.keep:
+            stack.kube("delete", "namespace", args.namespace, "--wait=false")
+        if stack.kubernetes:
+            stack.kube("delete", "clusterrolebinding", stack.reviewer, "--ignore-not-found")
+    report("RESULT", f"{len(FAILED)} failed checks")
+    return 1 if FAILED else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

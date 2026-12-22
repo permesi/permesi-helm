@@ -6,8 +6,10 @@ Two paths are documented here:
 
 - **Production** — externally operated PostgreSQL and OpenBao, chart-managed
   OpenBao Agent (Kubernetes auth + PKI certificate rendering). Recommended.
-  AppRole/Secret and External Secrets Operator (ESO) paths remain supported but
-  are not the primary walkthrough.
+  Kubernetes auth is the default Agent login and the recommended one on
+  Kubernetes. AppRole is optional and needs extra parts (§4.5). AppRole/Secret and External
+  Secrets Operator (ESO) paths without the Agent remain supported but are not the
+  primary walkthrough.
 - **Disposable quickstart** — `scripts/quickstart/install.sh`, one command,
   cluster-local PostgreSQL + dev-mode OpenBao. Development only.
 
@@ -237,6 +239,10 @@ Run `scripts/quickstart/tests/real-auth-modes.py` with explicit context, absent
 `--admission-bin` to exercise Agent, native Kubernetes auth, AppRole and restoration
 to Agent. It checks real HTTPS/admission, wrong-audience rejection without a DB
 lease, and native token revocation with fail-closed application restart.
+
+`scripts/quickstart/tests/real-agent-approle.py` tests both Agent login methods on a
+kind cluster. It starts its own TLS OpenBao because the quickstart's has none. Its
+scenarios are independent; run each in its own `qv-approle-*` namespace.
 
 `scripts/quickstart/tests/real-browser-upgrade.py` accepts an explicit context,
 absent `qv-browser-*` namespace, application source and generated `--fixture`.
@@ -1087,7 +1093,7 @@ Initialization uses check-and-set 0 and fails if the record exists. Publish and
 withdraw later versions with `scripts/admission-authority publish|withdraw`; see
 the [operations guide](operations.md#admission-containment-with-the-openbao-application-contract).
 
-### 3.9 Optional: AppRole path
+### 3.9 Optional: AppRole without the Agent
 
 The Agent path is recommended. AppRole remains supported. Both services accept
 either an OpenBao origin (`https://openbao.example.com:8200`) or the full login
@@ -1104,8 +1110,8 @@ bao write auth/approle/role/genesis \
 ```
 
 AppRole SecretIDs are single-use with a 1-hour TTL by default: use Agent mode for
-multi-replica, restart-safe deployments, or provision SecretIDs with sufficient
-uses/TTL and a rotation procedure.
+multi-replica, restart-safe deployments. Section 4.5 covers AppRole login with the
+Agent, which keeps those limits.
 
 ### 3.10 Optional native Kubernetes authentication
 
@@ -1237,6 +1243,12 @@ not prove fresh issuance, current certificate validity, or application recovery.
 The initial startup gate is not a promise to pause an already-running backend
 during an independent sidecar restart.
 
+**Certificate renewal time.** `openbao.agent.pki.renewalThreshold` has no effect on
+the TLS certificate, with either login method. `pkiCert` waits for about 90 % of the
+time the certificate has *left*, and starts again after each Agent login. The Agent
+logs in again at least every four hours, so by that formula a 24-hour certificate is
+renewed with roughly 13 to 35 minutes left. Set certificate alerts below that range.
+
 ### 4.4 Production HTTPS
 
 - **OpenBao**: `openbao.agent.address` must be `https://`, with `openbao.agent.ca` carrying
@@ -1249,6 +1261,104 @@ during an independent sidecar restart.
   supplied to the app. The example still references an optional
   DSN Secret containing placeholder/connection settings, not dynamic credentials.
   Public OpenBao/PKI/DB trust anchors may be ConfigMaps.
+
+### 4.5 AppRole login for the Agent
+
+**Kubernetes auth (§3.1, §3.2) is the default and is recommended on Kubernetes.**
+AppRole is optional. Use it only when OpenBao must not depend on Kubernetes auth,
+because it adds parts that you must run and monitor:
+
+| | Kubernetes auth | AppRole |
+|---|---|---|
+| Extra containers in each pod | none | issuer Agent and delivery helper |
+| Extra image | none | Python 3 |
+| Outside the cluster | nothing | bootstrap automation with its own OpenBao identity |
+| New pods | start by themselves | wait for the automation |
+| Hard time limit | none | **each issuer needs a new bootstrap within 24 hours** |
+
+SecretIDs stay single-use, expire after one hour and are always response-wrapped. The
+roles and the delivery helper come from the application; read "Agent AppRole with
+single-use SecretIDs" in its `openbao/README.md` first.
+
+**You must run automation outside the chart.** Every pod needs its own bootstrap
+wrapper, which lasts at most ten minutes and works once. Nothing in the cluster can
+create it, because that would need a permanent credential in the cluster.
+
+| Event | Who acts |
+|---|---|
+| Application restart | nobody; the Agent keeps its token |
+| Agent restart, or its four-hour token cap | the delivery sidecar, within seconds |
+| New, replaced or added pod | **bootstrap automation; the pod waits in `Init`** |
+| Issuer Agent restart, or its 24-hour token cap | **bootstrap automation; the services keep running** |
+
+If the automation stops, new pods cannot start. Running pods continue until their
+issuer reaches its 24-hour cap, then for the rest of the Agent's token, at most four
+hours.
+
+1. Apply the application's OpenTofu module at the tag that matches the chart. Its PKI
+   roles allow only `auth.permesi.localhost` and `genesis.permesi.localhost`, which are
+   fixed in its `pki.tf`. Change them there for your hostnames; the module reverts
+   changes made with `bao write` as in §3.7.
+2. Store the RoleIDs. They are identifiers, not login secrets, but anyone who has one
+   and can reach OpenBao can lock that role with failed logins. Prefer a Secret.
+
+   ```bash
+   for service in permesi genesis; do
+     role="auth/approle/role/${service}-agent"
+     kubectl -n permesi create secret generic "${service}-openbao-role-ids" \
+       --from-literal=agent="$(bao read -field=role_id "${role}/role-id")" \
+       --from-literal=issuer="$(bao read -field=role_id "${role}-secret-id-issuer/role-id")"
+   done
+   ```
+
+3. Choose a host outside the cluster and give it an OpenBao identity that holds only
+   the policies `permesi-agent-secret-id-issuer-bootstrap` and
+   `genesis-agent-secret-id-issuer-bootstrap`. The module creates the policies but
+   assigns them to no login role. Its Kubernetes identity needs `get` on the two
+   Deployments, `list` on pods and `create` on `pods/exec` in the namespace.
+
+   Protect this host like an administrator's: it can start new issuers for as long as
+   its credential works, and `pods/exec` reaches every container in the namespace. The
+   script finds pods by the Deployment's labels, so anyone who can create pods in the
+   namespace can receive a wrapper. Restrict that permission.
+4. Run the bootstrap script there every minute, for example from a systemd timer. It
+   exits at once when no pod is waiting. Alert when it fails or stops running.
+
+   ```bash
+   scripts/openbao-issuer-bootstrap.py --context production --namespace permesi \
+     --permesi-deployment permesi --genesis-deployment permesi-genesis
+   ```
+
+5. Install the charts with `docs/examples/openbao-approle.yaml` after
+   `docs/examples/openbao-shared.yaml`.
+
+**Sidecars.** They start in this order: `openbao-issuer-agent` waits for the wrapper
+and holds the issuer token; `openbao-secret-id` runs the application's delivery helper
+and keeps a fresh wrapper on a memory volume; `openbao-agent` starts once the first
+wrapper exists. The application mounts none of their volumes. The first two keep
+running when their credential ends, so the pod stays Ready while its Agent still has a
+valid token. A missing bootstrap therefore shows in their logs and in the automation,
+not in pod status.
+
+**OpenBao certificate.** The delivery image uses Python 3.14, which applies RFC 5280
+strictly. It refuses some certificates that the OpenBao Agent accepts: the CA needs a
+`keyUsage` extension and the server certificate an Authority Key Identifier. Otherwise
+the `openbao-secret-id` log reports `OpenBao TLS certificate verification failed`.
+
+**Troubleshooting**
+
+| Symptom | Meaning |
+|---|---|
+| Pod in `Init`, `openbao-issuer-agent` logs `Waiting for a bootstrap wrapper` | the automation has not reached this pod |
+| Pod Ready, but `openbao-issuer-agent` logs `Waiting for a bootstrap wrapper` | the issuer reached its cap or restarted; the service runs until the Agent needs a new login |
+| `openbao-secret-id` logs `OpenBao refused issuance` | the issuer token expired; bootstrap restores it. After a revocation, delete the pod: the issuer Agent notices only at its next renewal |
+| `openbao-agent` restarts with `error looking up wrapped secret ID` | no fresh wrapper; the Agent stopped before login, so the role is not locked |
+
+After an outage, Kubernetes restart backoff can add up to five minutes. Delete the pod
+to skip it, once the automation works again.
+
+To evict a compromised pod, delete it and revoke its tokens in OpenBao. A stolen
+issuer token can create SecretIDs for its own service until its 24-hour cap.
 
 ---
 

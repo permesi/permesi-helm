@@ -65,7 +65,8 @@ the current rollout: restarts, rescheduling, scale-out, and the re-login that
 follows a token `max_ttl` expiry or renewal failure. Pick **one** of:
 
 - **OpenBao Agent (recommended).** Use the chart-managed Agent sidecar
-  (`openbao.agent.enabled: true`). It authenticates via Kubernetes auth and renders
+  (`openbao.agent.enabled: true`). It authenticates via Kubernetes auth, or AppRole
+  with `openbao.agent.auth.method: approle`, and renders
   the TLS bundle; set `openbao.url` to the Unix socket it listens on. The agent
   re-authenticates and renews independently of the application, so replicas and
   restarts always have a live token. The agent socket must already exist when the
@@ -78,7 +79,7 @@ follows a token `max_ttl` expiry or renewal failure. Pick **one** of:
   enough — a later restart, scale-out, or re-login after a renewal failure would
   hit an expired or exhausted credential.
 
-**Per-replica one-use credentials do not survive restarts.** With
+**Without the Agent, per-replica one-use credentials do not survive restarts.** With
 `secret_id_num_uses = 1`, each SecretID can be consumed once, so replicas beyond
 the first (and any later restart) fail; distributing a distinct one-use SecretID
 per replica still breaks on rescheduling or restart.
@@ -109,7 +110,8 @@ required in this mode. See `docs/install-guide.md` §4 and
 
 - **Leaf reissue/reload vs CA rollout.** OpenBao Agent renders a replacement leaf
   as expiry approaches. OpenBao 2.7.3 uses its own certificate lifetime calculation
-  for `pkiCert`. Allow time for issuance, rendering and the backend's one-second
+  for `pkiCert` and ignores `openbao.agent.pki.renewalThreshold`
+  ([details](install-guide.md#43-startup-gate)). Allow time for issuance, rendering and the backend's one-second
   poll. Mount the bundle directory so the application can see replacements.
   For CA or intermediate rotation, deploy overlapping trusted roots before an issuer
   change, then run `kubectl rollout restart` on the backends.
@@ -122,7 +124,10 @@ required in this mode. See `docs/install-guide.md` §4 and
   local driver reports Agent-only restart recovery; natural projected-JWT
   expiry/rotation is not qualified by that scenario. The native sidecar
   outlives the app container during graceful shutdown.
-- **JWT rotation.** The Agent re-reads the projected service-account JWT, so
+- **AppRole login.** Every new pod, issuer Agent restart and 24-hour issuer cap needs a
+  bootstrap wrapper from automation outside the chart. Monitor that automation; see
+  the [installation guide](install-guide.md#45-approle-login-for-the-agent).
+- **JWT rotation (Kubernetes login).** The Agent re-reads the projected service-account JWT, so
   service-account token rotation (audience `openbao` by default) is absorbed
   without pod changes. The Kubernetes auth role's
   `bound_service_account_names`/`namespaces` must match the rendered SA name and

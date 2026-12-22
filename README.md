@@ -72,8 +72,9 @@ example value files:
   and External Secrets alternatives to the Agent. Supported, not recommended.
 
 In the recommended profile the chart runs an OpenBao Agent beside each backend.
-The Agent logs in with the pod's Kubernetes identity, proxies OpenBao on a Unix
-socket (`/var/run/secrets/openbao/agent.sock` by default) and renders the TLS
+The Agent logs in with the pod's Kubernetes identity, or optionally with AppRole.
+It proxies OpenBao on a Unix socket (`/var/run/secrets/openbao/agent.sock` by
+default) and renders the TLS
 bundle into memory, so no application TLS key or AppRole credential is stored in
 a Kubernetes Secret. The projected token's audience defaults to `openbao` and has
 to match the OpenBao Kubernetes roles. The backends can also log in to OpenBao

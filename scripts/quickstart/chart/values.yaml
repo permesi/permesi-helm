@@ -34,10 +34,10 @@ bootstrap:
   schema:
     # Pinned archive fetched (and sha256-verified) by the schema-acquisition
     # init container. Updated with the release fixture.
-    sourceUrl: "https://github.com/permesi/permesi/archive/cb89c9b73db7caf31dbb9eafe242731b2ecb07f6.tar.gz"
-    sha256: "28a006ab95810f71ce0fdc40d1142019cd30b6d7ea3eb58ccfcf0e28bce73f26"
+    sourceUrl: "https://github.com/permesi/permesi/archive/92c82b4cf1bdbacb160580befb11c771b102baa1.tar.gz"
+    sha256: "432d9dbf5586ba7dca822bf57f8a2dfd20a7aeb2aac694304b3e3ca6f513e78c"
     # Nonsecret metadata recorded on the bootstrap Job.
-    revision: "cb89c9b73db7caf31dbb9eafe242731b2ecb07f6"
+    revision: "92c82b4cf1bdbacb160580befb11c771b102baa1"
     # Pre-packaged SQL ConfigMaps instead (air-gapped / install.sh --app-source).
     # Every *.sql key of every listed ConfigMap is copied into one flat tree.
     existingConfigMaps: []

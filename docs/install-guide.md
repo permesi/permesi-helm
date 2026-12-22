@@ -578,11 +578,25 @@ trust the database CA.
 
 The application provisions OpenBao with its OpenTofu module,
 `openbao/contrib/opentofu` in the permesi repository (encrypted state, write-only
-database root passwords; see its README). The module has no Kubernetes auth mount or
-roles. If you apply it, set your hostnames in its `pki.tf` and add only the Kubernetes
-parts from §3.1 and §3.2; the roles use the module's policy names. Otherwise, follow
-this whole section, which translates the module into `bao` CLI steps. Keep the two in
-step when either changes. Set the environment first:
+database root passwords; see its README). From 0.6.6 the module also creates the
+Kubernetes auth roles and takes your hostnames as inputs. If you apply it:
+
+1. Configure the auth mount and reviewer with §3.1. The module does not manage them.
+2. Set these inputs next to the module's own, then apply it. Use the rendered
+   ServiceAccount names and the exact names your certificates need:
+
+   ```bash
+   export TF_VAR_permesi_kubernetes_agent='{namespace="permesi",service_account="permesi"}'
+   export TF_VAR_genesis_kubernetes_agent='{namespace="permesi",service_account="permesi-genesis"}'
+   export TF_VAR_permesi_dns_sans='["permesi.permesi.svc.cluster.local","auth.permesi.example.com"]'
+   export TF_VAR_genesis_dns_sans='["permesi-genesis.permesi.svc.cluster.local","genesis.permesi.example.com"]'
+   ```
+
+3. Set `openbao.agent.auth.role` to `permesi-agent` and `genesis-agent`, the module's
+   role names. The examples in this guide use the names from §3.2, `permesi` and `genesis`.
+
+Otherwise, follow this whole section, which translates the module into `bao` CLI steps.
+Keep the two in step when either changes. Set the environment first:
 
 ```bash
 export BAO_ADDR="https://openbao.example.com:8200"
@@ -790,7 +804,8 @@ unattended root token and no fallback that gives app SAs TokenReview.
 
 Bind distinct roles to the *actual rendered* ServiceAccount names and one exact
 namespace. Audience must be `openbao` (the chart's default projected-token
-audience; change both together). No wildcard namespaces/accounts.
+audience; change both together). No wildcard namespaces/accounts. Skip this section if
+the module creates the roles.
 
 Each role attaches two policies: the service's runtime policy, and the `-agent` policy
 that lets its Agent issue the TLS certificate. They come from the module or from §3.8:
@@ -1081,8 +1096,9 @@ bao policy write genesis-agent genesis-agent.hcl
 
 Genesis serves public traffic, so its OpenBao paths get separate per-source rate
 buckets that leave core authority reads and administrative revocation outside
-them. The module sets these for its AppRole and certificate logins; on
-Kubernetes the Genesis login is its Kubernetes auth role. OpenBao stores an auth
+them. The module sets these, including the one for its Kubernetes auth role, so skip
+this if you applied it with that role. Otherwise the Genesis login on Kubernetes is
+the role from §3.2. OpenBao stores an auth
 mount path with its trailing slash, so write it that way:
 
 ```bash
@@ -1210,7 +1226,7 @@ permesi:
         pullPolicy: IfNotPresent
       auth:
         mount: kubernetes
-        role: permesi
+        role: permesi                        # permesi-agent with the OpenTofu module's role
         audience: openbao
         tokenExpirationSeconds: 3600
       ca:
@@ -1316,9 +1332,9 @@ issuer reaches its 24-hour cap, then for the rest of the Agent's token, at most 
 hours.
 
 1. Apply the application's OpenTofu module at the tag that matches the chart. Its PKI
-   roles allow only `auth.permesi.localhost` and `genesis.permesi.localhost`, which are
-   fixed in its `pki.tf`. Change them there for your hostnames; the module reverts
-   changes made with `bao write` as in §3.7.
+   roles allow only `auth.permesi.localhost` and `genesis.permesi.localhost` by default.
+   Set `permesi_dns_sans` and `genesis_dns_sans` to your hostnames as in §3; the module
+   reverts changes made with `bao write` as in §3.7.
 2. Store the RoleIDs. They are identifiers, not login secrets, but anyone who has one
    and can reach OpenBao can lock that role with failed logins. Prefer a Secret.
 

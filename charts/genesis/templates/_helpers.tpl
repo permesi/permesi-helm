@@ -250,12 +250,10 @@ false
 {{- fail "genesis: openbao.agent.address must be an http(s) URL when openbao.agent.enabled" -}}
 {{- end -}}
 
-{{- /* Kubernetes auth role. */ -}}
-{{- if eq (default "" $agent.auth.role) "" -}}
-{{- fail "genesis: openbao.agent.auth.role must be set when openbao.agent.enabled" -}}
-{{- end -}}
+{{- /* Agent login method. */ -}}
+{{- include "genesis.validateAgentAuth" . -}}
 
-{{- /* Reject AppRole credentials / wrapped tokens. */ -}}
+{{- /* Reject the application's direct-login credentials in either Agent mode. */ -}}
 {{- $approleSet := or (ne (default "" .Values.openbao.roleId.value) "") (ne (default "" .Values.openbao.roleId.existingSecret) "") (ne (default "" .Values.openbao.secretId.value) "") (ne (default "" .Values.openbao.secretId.existingSecret) "") (ne (default "" .Values.openbao.wrappedToken.value) "") (ne (default "" .Values.openbao.wrappedToken.existingSecret) "") -}}
 {{- if $approleSet -}}
 {{- fail "genesis: openbao.roleId/secretId/wrappedToken must not be set when openbao.agent.enabled" -}}
@@ -305,16 +303,18 @@ false
 {{- end -}}
 
 {{- /* Reserved mount collisions. */ -}}
+{{- $approle := include "genesis.agentApprole" . -}}
+{{- $approleVols := ternary (list "openbao-agent-role-id" "openbao-secret-id" "openbao-issuer" "openbao-issuer-role-id" "openbao-issuer-scratch") list (eq $approle "true") -}}
 {{- $reservedVol := false -}}
 {{- range $v := .Values.extraVolumes -}}
-{{- if or (eq (toString $v.name) "tls-bundle") (eq (toString $v.name) "openbao-agent-socket") (eq (toString $v.name) "openbao-agent-config") (eq (toString $v.name) "openbao-agent-token") (eq (toString $v.name) "openbao-agent-ca") (eq (toString $v.name) "openbao-agent-scratch") -}}{{- $reservedVol = true -}}{{- end -}}
+{{- if or (eq (toString $v.name) "tls-bundle") (eq (toString $v.name) "openbao-agent-socket") (eq (toString $v.name) "openbao-agent-config") (eq (toString $v.name) "openbao-agent-token") (eq (toString $v.name) "openbao-agent-ca") (eq (toString $v.name) "openbao-agent-scratch") (has (toString $v.name) $approleVols) -}}{{- $reservedVol = true -}}{{- end -}}
 {{- end -}}
 {{- if $reservedVol -}}
 {{- fail "genesis: extraVolumes must not use reserved volume names when openbao.agent.enabled" -}}
 {{- end -}}
 {{- /* The Agent-only projected JWT, config and scratch must never reach the application container. */ -}}
 {{- range $m := .Values.extraVolumeMounts -}}
-{{- if has (toString $m.name) (list "tls-bundle" "openbao-agent-socket" "openbao-agent-config" "openbao-agent-token" "openbao-agent-ca" "openbao-agent-scratch") -}}
+{{- if has (toString $m.name) (concat $approleVols (list "tls-bundle" "openbao-agent-socket" "openbao-agent-config" "openbao-agent-token" "openbao-agent-ca" "openbao-agent-scratch")) -}}
 {{- fail "genesis: extraVolumeMounts must not use reserved volume names when openbao.agent.enabled" -}}
 {{- end -}}
 {{- end -}}
@@ -363,6 +363,9 @@ false
 {{- /* Normalized chart-owned mount directories: fixed agent locations, the
      socket and each active artifact. */ -}}
 {{- $chartDirs := list "/openbao/config" "/var/run/secrets/openbao-token" "/tmp" $socketDir -}}
+{{- if $approle -}}
+{{- $chartDirs = list "/openbao/config" "/var/run/secrets/openbao-approle" "/var/run/openbao-secret-id" "/var/run/secrets/openbao-issuer" "/var/run/openbao-issuer" "/tmp" $socketDir -}}
+{{- end -}}
 {{- if $mountTls -}}
 {{- $chartDirs = append $chartDirs (clean (include "genesis.agentTlsDir" .)) -}}
 {{- end -}}

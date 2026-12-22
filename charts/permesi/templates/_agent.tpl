@@ -36,6 +36,9 @@ vault {
 }
 
 auto_auth {
+{{- if include "permesi.agentApprole" . }}
+  {{ include "permesi.approleMethodHCL" (dict "role" "permesi-agent" "roleIdFile" "/var/run/secrets/openbao-approle/role-id" "secretIdFile" "/var/run/openbao-secret-id/wrapped") }}
+{{- else }}
   method "kubernetes" {
     mount_path = {{ printf "auth/%s" .Values.openbao.agent.auth.mount | quote }}
     config = {
@@ -44,6 +47,7 @@ auto_auth {
       audience   = {{ .Values.openbao.agent.auth.audience | quote }}
     }
   }
+{{- end }}
 }
 
 listener "unix" {
@@ -88,7 +92,11 @@ template_config {
 {{- define "permesi.agentConfigChecksum" -}}
 {{- $hcl := include "permesi.agentHCL" . -}}
 {{- $tls := include "permesi.agentTlsTemplate" . -}}
-{{- printf "%s\n%s" $hcl $tls | sha256sum -}}
+{{- $approle := "" -}}
+{{- if include "permesi.agentApprole" . -}}
+{{- $approle = include "permesi.approleConfigData" . -}}
+{{- end -}}
+{{- printf "%s\n%s%s" $hcl $tls $approle | sha256sum -}}
 {{- end -}}
 
 {{- define "permesi.agentProbeCommand" -}}

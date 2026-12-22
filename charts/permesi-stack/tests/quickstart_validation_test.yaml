@@ -46,6 +46,12 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: Agent address/auth must match bootstrap
+  - it: rejects AppRole Agent login
+    set:
+      genesis.openbao.agent.auth.method: approle
+    asserts:
+      - failedTemplate:
+          errorPattern: supports only openbao.agent.auth.method=kubernetes
   - it: rejects a cross-service Kubernetes auth role
     set:
       genesis.openbao.agent.auth.role: permesi

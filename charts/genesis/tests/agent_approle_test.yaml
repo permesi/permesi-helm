@@ -1,0 +1,137 @@
+suite: genesis OpenBao Agent AppRole login
+release:
+  name: genesis
+  namespace: genesis
+templates:
+  - deployment.yaml
+  - configmap-openbao-agent.yaml
+capabilities:
+  majorVersion: 1
+  minorVersion: 29
+values:
+  - published-values.yaml
+  - agent_approle_values.yaml
+tests:
+  - it: starts the issuer Agent, then delivery, then the workload Agent
+    template: deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: openbao-issuer-agent
+      - equal:
+          path: spec.template.spec.initContainers[1].name
+          value: openbao-secret-id
+      - equal:
+          path: spec.template.spec.initContainers[2].name
+          value: openbao-agent
+      - equal:
+          path: spec.template.spec.initContainers[0].restartPolicy
+          value: Always
+      - equal:
+          path: spec.template.spec.initContainers[1].restartPolicy
+          value: Always
+      - equal:
+          path: spec.template.spec.initContainers[1].startupProbe.exec.command
+          value: ["test", "-s", "/var/run/openbao-secret-id/agent/wrapped"]
+      - equal:
+          path: spec.template.spec.initContainers[1].securityContext.runAsUser
+          value: 10002
+
+  - it: passes the delivery contract to the helper
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[1].args
+          content: --service=genesis
+      - contains:
+          path: spec.template.spec.initContainers[1].args
+          content: --openbao-url=https://openbao.example.com:8200
+      - contains:
+          path: spec.template.spec.initContainers[1].args
+          content: --ca-file=/openbao/ca/ca.crt
+      - contains:
+          path: spec.template.spec.initContainers[1].args
+          content: --token-file=/var/run/openbao-issuer/token
+
+  - it: mounts the SecretID read-only in the Agent and never in the application
+    template: deployment.yaml
+    asserts:
+      - contains:
+          path: spec.template.spec.initContainers[2].volumeMounts
+          content:
+            name: openbao-secret-id
+            mountPath: /var/run/openbao-secret-id
+            subPath: agent
+            readOnly: true
+      - notContains:
+          path: spec.template.spec.initContainers[2].volumeMounts
+          content:
+            name: openbao-issuer
+          any: true
+      - lengthEqual:
+          path: spec.template.spec.containers[0].volumeMounts
+          count: 2
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: tls-bundle
+          any: true
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content:
+            name: openbao-agent-socket
+          any: true
+
+  - it: projects no service-account token
+    template: deployment.yaml
+    asserts:
+      - equal:
+          path: spec.template.spec.automountServiceAccountToken
+          value: false
+      - notContains:
+          path: spec.template.spec.volumes
+          content:
+            name: openbao-agent-token
+          any: true
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: openbao-agent-role-id
+            secret:
+              secretName: genesis-openbao-role-ids
+              defaultMode: 0440
+              items:
+                - key: agent
+                  path: role-id
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: openbao-issuer-role-id
+            configMap:
+              name: genesis-openbao-issuer
+              defaultMode: 0440
+              items:
+                - key: role_id
+                  path: role-id
+
+  - it: renders the documented AppRole method for both Agents
+    template: configmap-openbao-agent.yaml
+    asserts:
+      - matchRegex:
+          path: data["agent.hcl"]
+          pattern: 'method "approle" \{\n\s+mount_path  = "auth/approle"\n\s+exit_on_err = true'
+      - matchRegex:
+          path: data["agent.hcl"]
+          pattern: 'remove_secret_id_file_after_reading = false\n\s+secret_id_response_wrapping_path    = "auth/approle/role/genesis-agent/secret-id"'
+      - matchRegex:
+          path: data["agent.hcl"]
+          pattern: 'secret_id_file_path                 = "/var/run/openbao-secret-id/wrapped"'
+      - notMatchRegex:
+          path: data["agent.hcl"]
+          pattern: 'kubernetes'
+      - matchRegex:
+          path: data["issuer-agent.hcl"]
+          pattern: 'secret_id_response_wrapping_path    = "auth/approle/role/genesis-agent-secret-id-issuer/secret-id"'
+      - matchRegex:
+          path: data["issuer-agent.hcl"]
+          pattern: 'exit_on_err = true'

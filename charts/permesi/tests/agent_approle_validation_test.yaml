@@ -1,0 +1,170 @@
+suite: permesi OpenBao Agent AppRole validation
+release:
+  name: permesi
+  namespace: permesi
+templates:
+  - deployment.yaml
+capabilities:
+  majorVersion: 1
+  minorVersion: 29
+values:
+  - published-values.yaml
+  - agent_approle_values.yaml
+tests:
+  - it: rejects a raw SecretID in the AppRole values
+    set:
+      openbao.agent.auth.approle.secretId.value: raw
+    asserts:
+      - failedTemplate:
+          errorPattern: "Additional property secretId is not allowed"
+
+  - it: rejects an inline RoleID
+    set:
+      openbao.agent.auth.approle.roleId.value: id
+    asserts:
+      - failedTemplate:
+          errorPattern: "Additional property value is not allowed"
+
+  - it: rejects a missing Agent RoleID
+    set:
+      openbao.agent.auth.approle.roleId.existingSecret: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "exactly one of openbao.agent.auth.approle.roleId"
+
+  - it: rejects a missing issuer RoleID
+    set:
+      openbao.agent.auth.approle.issuer.roleId.existingConfigMap: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "exactly one of openbao.agent.auth.approle.issuer.roleId"
+
+  - it: rejects two sources for one RoleID
+    set:
+      openbao.agent.auth.approle.roleId.existingConfigMap: other
+    asserts:
+      - failedTemplate:
+          errorPattern: "exactly one of openbao.agent.auth.approle.roleId"
+
+  - it: rejects the application's direct-login SecretID
+    set:
+      openbao.secretId.existingSecret: direct
+    asserts:
+      - failedTemplate:
+          errorPattern: "roleId/secretId/wrappedToken must not be set"
+
+  - it: rejects the application's direct-login RoleID
+    set:
+      openbao.roleId.value: direct
+    asserts:
+      - failedTemplate:
+          errorPattern: "roleId/secretId/wrappedToken must not be set"
+
+  - it: rejects a Kubernetes role
+    set:
+      openbao.agent.auth.role: permesi
+    asserts:
+      - failedTemplate:
+          errorPattern: "apply only to openbao.agent.auth.method=kubernetes"
+
+  - it: rejects a Kubernetes mount
+    set:
+      openbao.agent.auth.mount: cluster
+    asserts:
+      - failedTemplate:
+          errorPattern: "apply only to openbao.agent.auth.method=kubernetes"
+
+  - it: rejects AppRole settings with Kubernetes login
+    set:
+      openbao.agent.auth.method: kubernetes
+      openbao.agent.auth.role: permesi
+    asserts:
+      - failedTemplate:
+          errorPattern: "requires openbao.agent.auth.method=approle"
+
+  - it: rejects an unknown method
+    set:
+      openbao.agent.auth.method: cert
+    asserts:
+      - failedTemplate:
+          errorPattern: "method"
+
+  - it: rejects OpenBao without TLS
+    set:
+      openbao.agent.address: http://openbao.example.com:8200
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be an https:// origin"
+
+  - it: rejects an OpenBao address with a path
+    set:
+      openbao.agent.address: https://openbao.example.com:8200/v1
+    asserts:
+      - failedTemplate:
+          errorPattern: "must be an https:// origin"
+
+  - it: rejects an unpinned delivery image
+    set:
+      openbao.agent.auth.approle.delivery.image.digest: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "delivery.image requires a pinned digest"
+
+  - it: rejects an application UID shared with the issuer
+    set:
+      securityContext.runAsUser: 10002
+    asserts:
+      - failedTemplate:
+          errorPattern: "must differ from the SecretID issuer's UID"
+
+  - it: rejects mounting openbao-secret-id in the application
+    set:
+      extraVolumeMounts:
+        - name: openbao-secret-id
+          mountPath: /data
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraVolumeMounts must not use reserved volume names"
+
+  - it: rejects mounting openbao-issuer in the application
+    set:
+      extraVolumeMounts:
+        - name: openbao-issuer
+          mountPath: /data
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraVolumeMounts must not use reserved volume names"
+
+  - it: rejects mounting openbao-issuer-role-id in the application
+    set:
+      extraVolumeMounts:
+        - name: openbao-issuer-role-id
+          mountPath: /data
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraVolumeMounts must not use reserved volume names"
+
+  - it: rejects mounting openbao-agent-role-id in the application
+    set:
+      extraVolumeMounts:
+        - name: openbao-agent-role-id
+          mountPath: /data
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraVolumeMounts must not use reserved volume names"
+
+  - it: rejects an extra volume with a reserved name
+    set:
+      extraVolumes[0].name: openbao-issuer
+    asserts:
+      - failedTemplate:
+          errorPattern: "extraVolumes must not use reserved volume names"
+
+  - it: rejects a mount over the delivery directory
+    set:
+      extraVolumeMounts:
+        - name: data
+          mountPath: /var/run/openbao-secret-id/agent
+    asserts:
+      - failedTemplate:
+          errorPattern: "must not overlap chart-managed mount directories"

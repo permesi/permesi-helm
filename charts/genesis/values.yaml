@@ -114,10 +114,51 @@ openbao:
       digest: "sha256:b9418c63e2185157d8ee8689a8a93265d5aadad677d6320156172bd42ad3b10b"
       pullPolicy: IfNotPresent
     auth:
+      # kubernetes (recommended): log in with a projected service-account token.
+      # approle (optional): log in with wrapped, single-use SecretIDs. It adds two
+      # sidecars and needs automation outside this chart: every new pod waits for a
+      # bootstrap wrapper, and every issuer needs another within 24 hours.
+      method: kubernetes
+      # Kubernetes login only.
       mount: kubernetes
       role: ""
       audience: openbao
       tokenExpirationSeconds: 3600
+      # AppRole login only. Set one source for each RoleID. SecretIDs have no value here.
+      approle:
+        # RoleID of genesis-agent.
+        roleId:
+          existingSecret: ""
+          existingConfigMap: ""
+          key: role_id
+        # Issuer Agent: holds the token that can only mint wrapped SecretIDs.
+        issuer:
+          # RoleID of genesis-agent-secret-id-issuer.
+          roleId:
+            existingSecret: ""
+            existingConfigMap: ""
+            key: role_id
+          resources:
+            requests:
+              cpu: 20m
+              memory: 64Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+        # Runs the application's delivery helper, which needs Python 3.
+        delivery:
+          image:
+            repository: docker.io/library/python
+            tag: 3.14-alpine
+            digest: "sha256:9d944bbbe74e157fd2489f44c5217fdf29c5edde90a11f1a99626570ae0ce193"
+            pullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
     ca:
       existingConfigMap: ""
       key: ca.crt
@@ -127,6 +168,7 @@ openbao:
       commonName: ""
       dnsNames: []
       ttl: 24h
+      # Has no effect on the TLS certificate; see the installation guide, section 4.3.
       renewalThreshold: 0.8
     resources:
       requests:

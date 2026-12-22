@@ -34,6 +34,9 @@ vault {
 }
 
 auto_auth {
+{{- if include "genesis.agentApprole" . }}
+  {{ include "genesis.approleMethodHCL" (dict "role" "genesis-agent" "roleIdFile" "/var/run/secrets/openbao-approle/role-id" "secretIdFile" "/var/run/openbao-secret-id/wrapped") }}
+{{- else }}
   method "kubernetes" {
     mount_path = {{ printf "auth/%s" .Values.openbao.agent.auth.mount | quote }}
     config = {
@@ -42,6 +45,7 @@ auto_auth {
       audience   = {{ .Values.openbao.agent.auth.audience | quote }}
     }
   }
+{{- end }}
 }
 
 listener "unix" {
@@ -86,7 +90,11 @@ template_config {
 {{- define "genesis.agentConfigChecksum" -}}
 {{- $hcl := include "genesis.agentHCL" . -}}
 {{- $tls := include "genesis.agentTlsTemplate" . -}}
-{{- printf "%s\n%s" $hcl $tls | sha256sum -}}
+{{- $approle := "" -}}
+{{- if include "genesis.agentApprole" . -}}
+{{- $approle = include "genesis.approleConfigData" . -}}
+{{- end -}}
+{{- printf "%s\n%s%s" $hcl $tls $approle | sha256sum -}}
 {{- end -}}
 
 {{- define "genesis.agentProbeCommand" -}}

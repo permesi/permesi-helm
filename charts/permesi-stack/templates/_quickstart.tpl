@@ -31,6 +31,9 @@
 {{- fail (printf "permesi-stack: quickstart %s requires OpenBao Agent mode and serviceAccount.automount=false" $name) -}}
 {{- end -}}
 {{- $a := $v.openbao.agent -}}
+{{- if ne (dig "method" "kubernetes" $a.auth) "kubernetes" -}}
+{{- fail (printf "permesi-stack: quickstart %s supports only openbao.agent.auth.method=kubernetes; its OpenBao has no TLS or AppRole issuer" $name) -}}
+{{- end -}}
 {{- if or (ne $a.address $openbaoAddress) (ne $a.auth.mount "kubernetes") (ne $a.auth.role $name) (ne $a.auth.audience $q.bootstrap.kubernetesRoles.audience) -}}
 {{- fail (printf "permesi-stack: quickstart %s Agent address/auth must match bootstrap OpenBao, role, mount and audience" $name) -}}
 {{- end -}}

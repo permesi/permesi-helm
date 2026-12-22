@@ -210,6 +210,13 @@
               "type": "object",
               "additionalProperties": false,
               "properties": {
+                "method": {
+                  "type": "string",
+                  "enum": [
+                    "kubernetes",
+                    "approle"
+                  ]
+                },
                 "mount": {
                   "type": "string",
                   "minLength": 1
@@ -225,6 +232,88 @@
                   "type": "integer",
                   "minimum": 600,
                   "maximum": 2147483647
+                },
+                "approle": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "roleId": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "existingSecret": {
+                          "type": "string"
+                        },
+                        "existingConfigMap": {
+                          "type": "string"
+                        },
+                        "key": {
+                          "type": "string",
+                          "minLength": 1
+                        }
+                      }
+                    },
+                    "issuer": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "roleId": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "existingSecret": {
+                              "type": "string"
+                            },
+                            "existingConfigMap": {
+                              "type": "string"
+                            },
+                            "key": {
+                              "type": "string",
+                              "minLength": 1
+                            }
+                          }
+                        },
+                        "resources": {
+                          "type": "object"
+                        }
+                      }
+                    },
+                    "delivery": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "properties": {
+                        "image": {
+                          "type": "object",
+                          "additionalProperties": false,
+                          "properties": {
+                            "repository": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "tag": {
+                              "type": "string",
+                              "minLength": 1
+                            },
+                            "pullPolicy": {
+                              "type": "string",
+                              "enum": [
+                                "Always",
+                                "IfNotPresent",
+                                "Never"
+                              ]
+                            },
+                            "digest": {
+                              "type": "string",
+                              "pattern": "^$|^sha256:[0-9a-f]{64}$"
+                            }
+                          }
+                        },
+                        "resources": {
+                          "type": "object"
+                        }
+                      }
+                    }
+                  }
                 }
               }
             },

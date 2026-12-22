@@ -1,0 +1,21 @@
+serviceAccount:
+  automount: false
+openbao:
+  agent:
+    enabled: true
+    address: https://openbao.example.com:8200
+    ca:
+      existingConfigMap: openbao-ca
+    auth:
+      method: approle
+      approle:
+        roleId:
+          existingSecret: genesis-openbao-role-ids
+          key: agent
+        issuer:
+          roleId:
+            existingConfigMap: genesis-openbao-issuer
+    pki:
+      role: genesis-runtime
+      commonName: auth.genesis.dev
+      dnsNames: [auth.genesis.dev]

@@ -1,0 +1,21 @@
+serviceAccount:
+  automount: false
+openbao:
+  agent:
+    enabled: true
+    address: https://openbao.example.com:8200
+    ca:
+      existingConfigMap: openbao-ca
+    auth:
+      method: approle
+      approle:
+        roleId:
+          existingSecret: permesi-openbao-role-ids
+          key: agent
+        issuer:
+          roleId:
+            existingConfigMap: permesi-openbao-issuer
+    pki:
+      role: permesi-runtime
+      commonName: auth.permesi.dev
+      dnsNames: [auth.permesi.dev]

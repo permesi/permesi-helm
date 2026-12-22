@@ -5,6 +5,7 @@
 {{- $openbaoRoleIdSecret := include "genesis.openbaoRoleIdSecretName" . -}}
 {{- $openbaoSecretIdSecret := include "genesis.openbaoSecretIdSecretName" . -}}
 {{- $agentEnabled := .Values.openbao.agent.enabled -}}
+{{- $agentApprole := include "genesis.agentApprole" . -}}
 {{- $nativeEnabled := eq .Values.openbao.authMethod "kubernetes" -}}
 {{- $agentManagesTls := and $agentEnabled (not $socketMode) -}}
 {{- $agentSocketDir := include "genesis.agentSocketDir" . -}}
@@ -52,6 +53,9 @@ spec:
       {{- end }}
       {{- if $agentEnabled }}
       initContainers:
+        {{- if $agentApprole }}
+        {{- include "genesis.approleInitContainers" . | nindent 8 }}
+        {{- end }}
         - name: openbao-agent
           image: {{ include "genesis.image" .Values.openbao.agent.image | quote }}
           imagePullPolicy: {{ .Values.openbao.agent.image.pullPolicy }}
@@ -81,9 +85,13 @@ spec:
               mountPath: /openbao/ca
               readOnly: true
             {{- end }}
+            {{- if $agentApprole }}
+            {{- include "genesis.approleAgentMounts" . | nindent 12 }}
+            {{- else }}
             - name: openbao-agent-token
               mountPath: /var/run/secrets/openbao-token
               readOnly: true
+            {{- end }}
             - name: openbao-agent-socket
               mountPath: {{ $agentSocketDir | quote }}
             - name: openbao-agent-scratch
@@ -276,6 +284,9 @@ spec:
         - name: openbao-agent-config
           configMap:
             name: {{ include "genesis.agentConfigName" . | quote }}
+        {{- if $agentApprole }}
+        {{- include "genesis.approleVolumes" . | nindent 8 }}
+        {{- else }}
         - name: openbao-agent-token
           projected:
             sources:
@@ -284,6 +295,7 @@ spec:
                   audience: {{ .Values.openbao.agent.auth.audience | quote }}
                   expirationSeconds: {{ .Values.openbao.agent.auth.tokenExpirationSeconds }}
             defaultMode: 0400
+        {{- end }}
         {{- if .Values.openbao.agent.ca.existingConfigMap }}
         - name: openbao-agent-ca
           configMap:

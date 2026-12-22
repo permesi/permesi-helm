@@ -452,3 +452,22 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "extraVolumeMounts must not use reserved volume names"
+
+  - it: keeps Kubernetes login for values from before openbao.agent.auth.method
+    set:
+      openbao.agent.enabled: true
+      openbao.agent.address: https://openbao.example.com:8200
+      openbao.agent.auth.role: permesi
+      openbao.agent.auth.method: null
+      openbao.agent.auth.approle: null
+      openbao.agent.pki.role: permesi-runtime
+      openbao.agent.pki.commonName: auth.permesi.dev
+      openbao.agent.pki.dnsNames[0]: auth.permesi.dev
+      serviceAccount.automount: false
+    asserts:
+      - equal:
+          path: spec.template.spec.initContainers[0].name
+          value: openbao-agent
+      - lengthEqual:
+          path: spec.template.spec.initContainers
+          count: 1

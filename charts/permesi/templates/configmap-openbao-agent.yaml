@@ -10,4 +10,7 @@ data:
     {{- include "permesi.agentHCL" . | nindent 4 }}
   tls-bundle.tpl: |
     {{- include "permesi.agentTlsTemplate" . | nindent 4 }}
+  {{- if include "permesi.agentApprole" . }}
+  {{- include "permesi.approleConfigData" . | nindent 2 }}
+  {{- end }}
 {{- end }}

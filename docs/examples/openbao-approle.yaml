@@ -1,0 +1,32 @@
+# Apply after openbao-shared.yaml to log the Agents in with AppRole instead of
+# Kubernetes auth. New pods wait until scripts/openbao-issuer-bootstrap.py runs;
+# see the installation guide, section 4.5. The Secrets hold RoleIDs only.
+permesi:
+  openbao:
+    agent:
+      auth:
+        method: approle
+        role: ""
+        approle:
+          roleId:
+            existingSecret: permesi-openbao-role-ids
+            key: agent
+          issuer:
+            roleId:
+              existingSecret: permesi-openbao-role-ids
+              key: issuer
+
+genesis:
+  openbao:
+    agent:
+      auth:
+        method: approle
+        role: ""
+        approle:
+          roleId:
+            existingSecret: genesis-openbao-role-ids
+            key: agent
+          issuer:
+            roleId:
+              existingSecret: genesis-openbao-role-ids
+              key: issuer

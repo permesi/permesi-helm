@@ -164,10 +164,15 @@ as destinations.
 | `openbao.agent.enabled` | `false` | opt-in native sidecar |
 | `openbao.agent.address` | `""` | required HTTP(S) OpenBao origin when enabled |
 | `openbao.agent.image.{repository,tag,digest,pullPolicy}` | `docker.io/openbao/openbao`, `2.7.3`, pinned digest, `IfNotPresent` | must be an `*/openbao` repository with a digest |
-| `openbao.agent.auth.{mount,role,audience,tokenExpirationSeconds}` | `kubernetes`, required role, `openbao`, `3600` | projected token audience must match the OpenBao role |
+| `openbao.agent.auth.method` | `kubernetes` | `kubernetes` (recommended) or `approle` (optional) |
+| `openbao.agent.auth.{mount,role,audience,tokenExpirationSeconds}` | `kubernetes`, required role, `openbao`, `3600` | `kubernetes` only; projected token audience must match the OpenBao role |
+| `openbao.agent.auth.approle.roleId.{existingSecret,existingConfigMap,key}` | `""` / `""` / `role_id` | RoleID of `genesis-agent`; set exactly one source |
+| `openbao.agent.auth.approle.issuer.roleId.{existingSecret,existingConfigMap,key}` | `""` / `""` / `role_id` | RoleID of `genesis-agent-secret-id-issuer`; set exactly one source |
+| `openbao.agent.auth.approle.delivery.image.{repository,tag,digest,pullPolicy}` | `docker.io/library/python`, `3.14-alpine`, pinned digest, `IfNotPresent` | needs `sh` and Python 3 |
+| `openbao.agent.auth.approle.{issuer,delivery}.resources` | see `values.yaml` | account for them in pod sizing |
 | `openbao.agent.ca.{existingConfigMap,key}` | `""` / `ca.crt` | public OpenBao CA; optional for public-root OpenBao |
 | `openbao.agent.pki.{mount,role,commonName,dnsNames,ttl}` | `pki-int`, required role, required CN/SAN, `[]`, `24h` | service-specific PKI role |
-| `openbao.agent.pki.renewalThreshold` | `0.8` | strict `0 < x < 1` |
+| `openbao.agent.pki.renewalThreshold` | `0.8` | strict `0 < x < 1`; sets `lease_renewal_threshold`, which has no effect on the TLS certificate |
 | `openbao.agent.resources` | requests `{cpu: 20m, memory: 64Mi}`, limits `{cpu: 100m, memory: 128Mi}` | account for them in pod sizing |
 | `openbao.agent.startupProbe.{periodSeconds,timeoutSeconds,failureThreshold}` | `5` / `5` / `120` | bounded startup budget |
 
@@ -186,6 +191,16 @@ be disjoint (neither equal nor ancestors/descendants), including `extraVolumeMou
 and the Agent's `/openbao/config`, `/var/run/secrets/openbao-token`, `/tmp`, and
 optional `/openbao/ca` mounts. Inactive TLS destinations do not reserve a mount;
 a legacy TLS Secret mount still does.
+
+`kubernetes` is the default and recommended method. With the optional
+`method: approle` the pod has no service-account token for OpenBao. It logs in
+with wrapped, single-use SecretIDs from two extra sidecars, `openbao-issuer-agent`
+and `openbao-secret-id`. **Each new pod stays in `Init` until automation outside the
+chart delivers a bootstrap wrapper, and each issuer needs another within 24 hours.** Read
+[section 4.5 of the installation guide](../../docs/install-guide.md#45-approle-login-for-the-agent)
+before you use it. This mode needs an `https://` address without a path and a
+`securityContext.runAsUser` other than `10002`. SecretIDs have no chart value, and
+`openbao.roleId`, `secretId` and `wrappedToken` stay rejected with the Agent.
 
 The bundle contains one private key, the leaf, then the issuer chain read from the
 PKI mount's `cert/ca_chain`. Import the complete issuer chain into OpenBao; the

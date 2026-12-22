@@ -10,4 +10,7 @@ data:
     {{- include "genesis.agentHCL" . | nindent 4 }}
   tls-bundle.tpl: |
     {{- include "genesis.agentTlsTemplate" . | nindent 4 }}
+  {{- if include "genesis.agentApprole" . }}
+  {{- include "genesis.approleConfigData" . | nindent 2 }}
+  {{- end }}
 {{- end }}

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise real chart consumers, including discovery values Helm's CLI normalizes."""
+import hashlib
 import json
 from pathlib import Path
 import shutil
@@ -11,6 +12,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "docs/examples/openbao-shared.yaml"
+APPROLE = ROOT / "docs/examples/openbao-approle.yaml"
+# scripts/openbao-agent-secret-id-issuer.py at application tag 0.6.5.
+DELIVERY_HELPER_SHA256 = "92279224f83cca27349c68c1e1ea6ec396200d74efc24ad2b0e1bbbf2693b270"
 
 
 class ChartContracts(unittest.TestCase):
@@ -67,6 +71,70 @@ class ChartContracts(unittest.TestCase):
                         else:
                             self.assertNotEqual(result.returncode, 0)
                             self.assertIn("requires Kubernetes >= 1.29", result.stderr)
+
+    def test_kubernetes_login_is_the_default_without_approle_parts(self):
+        """No method and an explicit kubernetes method render the same, with no AppRole parts."""
+        for service in ("permesi", "genesis"):
+            values = yaml.safe_load(PROFILE.read_text())[service]
+            self.assertNotIn("method", values["openbao"]["agent"]["auth"])
+            renders = []
+            for method in (None, "kubernetes"):
+                if method:
+                    values["openbao"]["agent"]["auth"]["method"] = method
+                result = subprocess.run(
+                    ["helm", "template", "permesi", str(ROOT / "charts" / service), "-n", "permesi",
+                     "-f", "-", "--kube-version", "1.32.2"],
+                    input=yaml.safe_dump(values), capture_output=True, text=True, check=True)
+                renders.append(result.stdout)
+            with self.subTest(service=service):
+                self.assertEqual(*renders)
+                self.assertIn("serviceAccountToken:", renders[0])
+                self.assertNotRegex(renders[0], r"(?i)approle|secret-id|issuer-agent|openbao-issuer|library/python")
+
+    def test_approle_example_isolates_the_issuer_in_the_umbrella(self):
+        """Render both services through permesi-stack and check who can reach each credential."""
+        with tempfile.TemporaryDirectory() as directory:
+            charts = Path(directory) / "charts"
+            shutil.copytree(ROOT / "charts", charts, ignore=shutil.ignore_patterns("Chart.lock", "*.tgz"))
+            stack = charts / "permesi-stack"
+            # Only the component charts matter here, so skip building the quickstart dependency.
+            metadata = yaml.safe_load((stack / "Chart.yaml").read_text())
+            metadata["dependencies"] = [d for d in metadata["dependencies"] if d["name"] in ("permesi", "genesis")]
+            (stack / "Chart.yaml").write_text(yaml.safe_dump(metadata))
+            shutil.rmtree(stack / "templates")
+            (stack / "charts").mkdir(exist_ok=True)
+            for service in ("permesi", "genesis"):
+                shutil.copytree(charts / service, stack / "charts" / service)
+            result = subprocess.run(
+                ["helm", "template", "permesi", str(stack), "-n", "permesi", "-f", str(PROFILE),
+                 "-f", str(APPROLE), "--kube-version", "1.32.2"], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("serviceAccountToken:", result.stdout)
+        self.assertNotIn('method "kubernetes"', result.stdout)
+        objects = [obj for obj in yaml.safe_load_all(result.stdout) if obj]
+        private = {"openbao-secret-id", "openbao-issuer", "openbao-issuer-role-id", "openbao-agent-role-id"}
+        for service in ("permesi", "genesis"):
+            with self.subTest(service=service):
+                pod = next(o for o in objects if o["kind"] == "Deployment"
+                           and o["metadata"]["labels"]["app.kubernetes.io/name"] == service)["spec"]["template"]["spec"]
+                self.assertIs(pod["automountServiceAccountToken"], False)
+                mounts = {c["name"]: {m["name"]: m for m in c["volumeMounts"]}
+                          for c in pod["initContainers"] + pod["containers"]}
+                self.assertEqual(private & mounts[service].keys(), set())
+                self.assertEqual(private & mounts["openbao-agent"].keys(),
+                                 {"openbao-secret-id", "openbao-agent-role-id"})
+                self.assertIs(mounts["openbao-agent"]["openbao-secret-id"]["readOnly"], True)
+                self.assertEqual(private & mounts["openbao-secret-id"].keys(),
+                                 {"openbao-secret-id", "openbao-issuer"})
+                self.assertIs(mounts["openbao-secret-id"]["openbao-issuer"]["readOnly"], True)
+                self.assertEqual(private & mounts["openbao-issuer-agent"].keys(),
+                                 {"openbao-issuer", "openbao-issuer-role-id"})
+                data = next(o for o in objects if o["kind"] == "ConfigMap"
+                            and o["metadata"]["name"].endswith("openbao-agent")
+                            and o["metadata"]["labels"]["app.kubernetes.io/name"] == service)["data"]
+                helper = data["openbao-agent-secret-id-issuer.py"].encode()
+                self.assertEqual(hashlib.sha256(helper).hexdigest(), DELIVERY_HELPER_SHA256)
+                self.assertIn(f"auth/approle/role/{service}-agent/secret-id", data["agent.hcl"])
 
 
 if __name__ == "__main__":

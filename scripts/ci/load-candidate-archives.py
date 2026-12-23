@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import subprocess
 import tarfile
+import time
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--application-only", action="store_true", help="Import only the current images for Charts CI")
@@ -58,8 +59,14 @@ with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as environment:
                     subprocess.run(ctr + ["tag", reference, pinned], check=True)
                 if target_digest(pinned) != digest:
                     raise ValueError("pinned repository alias resolves to an unexpected manifest")
-                cri = json.loads(subprocess.check_output(runtime + ["crictl", "inspecti", pinned]))
-                if pinned not in cri["status"]["repoDigests"]:
+                # CRI learns about the new alias from a containerd event, shortly after the tag.
+                for attempt in range(30):
+                    if attempt:
+                        time.sleep(1)
+                    cri = subprocess.run(runtime + ["crictl", "inspecti", pinned], stdout=subprocess.PIPE)
+                    if cri.returncode == 0 and pinned in json.loads(cri.stdout)["status"]["repoDigests"]:
+                        break
+                else:
                     raise ValueError("candidate manifest unavailable through CRI")
             if checkout == "application":
                 prepare.extend(["--image", svc + "=" + reference + "@" + digest])

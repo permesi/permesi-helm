@@ -79,7 +79,7 @@ PKI rendering is needed.
 | `openbao.kubernetes.role` | `""` | required service-specific OpenBao Kubernetes role |
 | `openbao.kubernetes.tokenPath` | `/var/run/secrets/openbao-native/token` | normalized absolute file path in a dedicated non-root directory |
 | `openbao.kubernetes.audience` | `openbao` | nonblank; must match the OpenBao role |
-| `openbao.kubernetes.tokenExpirationSeconds` | `3600` | requested JWT lifetime, integer `600..86400` |
+| `openbao.kubernetes.tokenExpirationSeconds` | `86400` | requested JWT lifetime, integer `600..86400`; more than five times the role's `token_max_ttl` |
 
 Example:
 
@@ -165,7 +165,7 @@ as destinations.
 | `openbao.agent.address` | `""` | required HTTP(S) OpenBao origin when enabled |
 | `openbao.agent.image.{repository,tag,digest,pullPolicy}` | `docker.io/openbao/openbao`, `2.7.3`, pinned digest, `IfNotPresent` | must be an `*/openbao` repository with a digest |
 | `openbao.agent.auth.method` | `kubernetes` | `kubernetes` (recommended) or `approle` (optional) |
-| `openbao.agent.auth.{mount,role,audience,tokenExpirationSeconds}` | `kubernetes`, required role, `openbao`, `3600` | `kubernetes` only; projected token audience must match the OpenBao role |
+| `openbao.agent.auth.{mount,role,audience,tokenExpirationSeconds}` | `kubernetes`, required role, `openbao`, `86400` | `kubernetes` only; projected token audience must match the OpenBao role, and the lifetime must be more than five times its `token_max_ttl` |
 | `openbao.agent.auth.approle.roleId.{existingSecret,existingConfigMap,key}` | `""` / `""` / `role_id` | RoleID of `genesis-agent`; set exactly one source |
 | `openbao.agent.auth.approle.issuer.roleId.{existingSecret,existingConfigMap,key}` | `""` / `""` / `role_id` | RoleID of `genesis-agent-secret-id-issuer`; set exactly one source |
 | `openbao.agent.auth.approle.delivery.image.{repository,tag,digest,pullPolicy}` | `docker.io/library/python`, `3.14-alpine`, pinned digest, `IfNotPresent` | needs `sh` and Python 3 |

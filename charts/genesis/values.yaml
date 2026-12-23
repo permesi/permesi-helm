@@ -82,7 +82,8 @@ openbao:
     role: ""
     tokenPath: /var/run/secrets/openbao-native/token
     audience: openbao
-    tokenExpirationSeconds: 3600
+    # More than five times the OpenBao role's token_max_ttl; see openbao.agent.auth.
+    tokenExpirationSeconds: 86400
   externalSecret:
     remoteKey: ""
     roleIdProperty: ""
@@ -123,7 +124,10 @@ openbao:
       mount: kubernetes
       role: ""
       audience: openbao
-      tokenExpirationSeconds: 3600
+      # OpenBao checks the login token again at every renewal, and Kubernetes replaces
+      # it only after 80% of its lifetime. Keep this more than five times the role's
+      # token_max_ttl, or the Agent must log in early and the service restarts.
+      tokenExpirationSeconds: 86400
       # AppRole login only. Set one source for each RoleID. SecretIDs have no value here.
       approle:
         # RoleID of genesis-agent.

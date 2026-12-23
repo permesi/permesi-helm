@@ -31,7 +31,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "scripts/quickstart/tests/real-agent-approle.py"
 APPLICATION = "https://github.com/permesi/permesi.git"
-SCENARIOS = ("kubernetes", "restarts", "relogin", "outage", "cap")
+SCENARIOS = ("kubernetes", "renewal", "restarts", "relogin", "outage", "cap")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RUNNING = set()
 STOP = {"signal": 0, "hold": False}

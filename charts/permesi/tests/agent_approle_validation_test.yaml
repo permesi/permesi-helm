@@ -67,6 +67,19 @@ tests:
       - failedTemplate:
           errorPattern: "apply only to openbao.agent.auth.method=kubernetes"
 
+  - it: rejects a Kubernetes login token lifetime
+    set:
+      openbao.agent.auth.tokenExpirationSeconds: 7200
+    asserts:
+      - failedTemplate:
+          errorPattern: "apply only to openbao.agent.auth.method=kubernetes"
+
+  - it: accepts the earlier default lifetime, which --reuse-values keeps
+    set:
+      openbao.agent.auth.tokenExpirationSeconds: 3600
+    asserts:
+      - notFailedTemplate: {}
+
   - it: rejects a Kubernetes mount
     set:
       openbao.agent.auth.mount: cluster

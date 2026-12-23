@@ -402,7 +402,7 @@ jobs:
         scenario: >-
           ${{ fromJSON((github.event_name == 'workflow_dispatch' ||
           github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') &&
-          '["kubernetes", "restarts", "relogin", "outage", "cap"]' || '["kubernetes"]') }}
+          '["kubernetes", "renewal", "restarts", "relogin", "outage", "cap"]' || '["kubernetes"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

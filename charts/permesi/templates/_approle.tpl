@@ -210,7 +210,8 @@ capabilities:
 {{- end -}}
 {{- end -}}
 {{- else -}}
-{{- if or $auth.role (ne $auth.mount "kubernetes") (ne $auth.audience "openbao") (ne (int $auth.tokenExpirationSeconds) 3600) -}}
+{{- /* 3600 was the default until 0.7.6; helm upgrade --reuse-values still passes it. */ -}}
+{{- if or $auth.role (ne $auth.mount "kubernetes") (ne $auth.audience "openbao") (not (has (int $auth.tokenExpirationSeconds) (list 3600 86400))) -}}
 {{- fail "permesi: openbao.agent.auth.mount/role/audience/tokenExpirationSeconds apply only to openbao.agent.auth.method=kubernetes" -}}
 {{- end -}}
 {{- range $name, $source := $sources -}}

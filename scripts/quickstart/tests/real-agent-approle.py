@@ -10,17 +10,19 @@ OpenTofu module unchanged, and installs both service charts with two replicas.
 Scenarios are independent and may run at the same time in separate namespaces:
   kubernetes  default login with the module's roles and custom hostnames: first start,
               Agent restart, pod replacement and refused logins
+  renewal     Agents renew past the expiry of a 10-minute login token (13 minutes)
   restarts  first start, container restarts and pod replacement, production TTLs
   relogin   re-login at the token cap and certificate renewal
   outage    delivery stops until Agents need a login, then returns
   cap       the issuer token reaches its cap; installs through permesi-stack
-The first uses Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
-The last three shorten TTLs on their own OpenBao only.
+The first two use Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
+All but kubernetes and restarts shorten TTLs on their own OpenBao only.
 
 Needs kubectl, helm, bao, tofu, openssl and podman or docker on the kind host. Only
 this invocation's namespace and ClusterRoleBinding are removed. Credentials are never printed.
 """
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -75,7 +77,7 @@ class Stack:
         self.k = ["kubectl", "--context", args.context, "-n", args.namespace]
         self.root_token = secrets.token_hex(16)
         self.forward = None
-        self.kubernetes = args.scenario == "kubernetes"
+        self.kubernetes = args.scenario in ("kubernetes", "renewal")
         self.reviewer = args.namespace + "-reviewer"
         self.hosts = {service: [host] for service, host in HOSTS.items()}
         if self.kubernetes:
@@ -261,7 +263,7 @@ class Stack:
         run(["helm", "--kube-context", self.args.context, "-n", self.args.namespace, "upgrade", "--install",
              release, chart, "-f", path])
 
-    def install(self, ttl="24h", umbrella=False):
+    def install(self, ttl="24h", umbrella=False, kubernetes=None):
         components = {}
         for service in SERVICES:
             source = {"existingSecret": f"{service}-openbao-role-ids"}
@@ -277,7 +279,7 @@ class Stack:
                             "dnsNames": self.hosts[service], "ttl": ttl}}}}
             if self.kubernetes:
                 # No method: this is the chart's default login.
-                values["openbao"]["agent"]["auth"] = {"role": f"{service}-agent"}
+                values["openbao"]["agent"]["auth"] = {"role": f"{service}-agent", **(kubernetes or {}).get(service, {})}
             if service in self.args.images:
                 values["image"] = self.args.images[service]
             if service == "permesi":
@@ -320,6 +322,14 @@ class Stack:
         result = self.inside(pod, "openbao-agent", "bao token lookup -format=json"
                              " -address=unix:///var/run/secrets/openbao/agent.sock", check=False)
         return json.loads(result.stdout)["data"]["issue_time"] if result.returncode == 0 else ""
+
+    def login_token_life(self, pod):
+        """Return how many seconds Kubernetes issued the Agent's login token for."""
+        mounts = next(c for c in pod["spec"]["initContainers"] if c["name"] == "openbao-agent")["volumeMounts"]
+        path = next(m["mountPath"] for m in mounts if m["name"] == "openbao-agent-token")
+        payload = self.inside(pod["metadata"]["name"], "openbao-agent", f"cat {path}/token").split(".")[1]
+        claims = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+        return claims["exp"] - claims["iat"]
 
     def logins(self):
         names = list(self.all_pods())
@@ -406,6 +416,12 @@ def scenario_kubernetes(stack):
               for name, text in stack.certificates_served("-ext", "subjectAltName").items()}
     check(served == {name: sorted(stack.hosts[pod["metadata"]["labels"]["app.kubernetes.io/name"]])
                      for name, pod in pods.items()}, "every certificate carries exactly its service's custom hostnames")
+    # OpenBao checks the login token at every renewal. Kubernetes replaces it only after
+    # 80% of its life, so the last fifth must cover the longest OpenBao token.
+    for service in SERVICES:
+        longest = int(stack.bao("read", "-field=token_max_ttl", f"auth/kubernetes/role/{service}-agent"))
+        check(longest > 0 and all(stack.login_token_life(pod) / 5 > longest for pod in stack.pods(service)),
+              f"the {service} login token outlives the module's token_max_ttl even just before its replacement")
     victims = [stack.pods(service)[0] for service in SERVICES]
     names, logins = [pod["metadata"]["name"] for pod in victims], stack.logins()
     for pod in victims:
@@ -424,6 +440,36 @@ def scenario_kubernetes(stack):
         check(stack.kubernetes_login(role, other) == "refused", f"{role} refuses the {other} ServiceAccount")
         check(stack.kubernetes_login(role, "default") == "refused", f"{role} refuses another ServiceAccount")
         check(stack.kubernetes_login(role, service, "other") == "refused", f"{role} refuses another audience")
+
+
+def scenario_renewal(stack):
+    """Permesi gets the shortest login token Kubernetes issues, Genesis the chart's default."""
+    for service in SERVICES:
+        stack.bao("write", f"auth/kubernetes/role/{service}-agent", "token_ttl=60s", "token_max_ttl=4h")
+    began = time.monotonic()
+    stack.install(kubernetes={"permesi": {"tokenExpirationSeconds": 600}})
+    wait(lambda: all_ready(stack), 180, "both services become Ready with 60-second OpenBao tokens")
+    settled = time.monotonic()
+    logins, before = stack.logins(), stack.all_pods()
+    names = {service: [pod["metadata"]["name"] for pod in stack.pods(service)] for service in SERVICES}
+    check(len(logins) == 4 and all(logins.values()), "recorded every Agent login")
+    time.sleep(max(0, began + 570 - time.monotonic()))
+    check(stack.logins() == logins, "every Agent renews while its login token is valid")
+    # Token checks allow a minute of clock skew, and the last renewal adds one OpenBao TTL.
+    wait(lambda: all(stack.login(n) not in ("", logins[n]) for n in names["permesi"]), settled + 840 - time.monotonic(),
+         "Agents with an expired 10-minute login token have to log in again")
+    refused = [e for e in stack.audit() if e["type"] == "response" and e.get("error")
+               and e["request"]["path"] == "auth/token/renew-self"]
+    check(bool(refused), "OpenBao refused their renewals")
+    # Genesis has the same OpenBao TTL, so its login only lasts if it still renews.
+    time.sleep(max(0, settled + 600 + 75 - time.monotonic()))
+    now, after = stack.logins(), stack.all_pods()
+    check(all(now.get(n) == logins[n] for n in names["genesis"]),
+          "Agents with the default login token still renew the same login")
+    check(all(n in after and restarts(after[n], "genesis") == restarts(before[n], "genesis") for n in names["genesis"]),
+          "their service did not restart")
+    report("INFO", "Permesi restarts after the new logins: "
+           + str(sum(restarts(after[n], "permesi") - restarts(before[n], "permesi") for n in names["permesi"] if n in after)))
 
 
 def scenario_restarts(stack):
@@ -610,7 +656,7 @@ def audit(stack):
           "no issuer token or wrapper appears in logs or Kubernetes objects")
 
 
-SCENARIOS = {"kubernetes": scenario_kubernetes, "restarts": scenario_restarts, "relogin": scenario_relogin,
+SCENARIOS = {"kubernetes": scenario_kubernetes, "renewal": scenario_renewal, "restarts": scenario_restarts, "relogin": scenario_relogin,
              "outage": scenario_outage, "cap": scenario_cap}
 
 

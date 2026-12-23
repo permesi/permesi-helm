@@ -83,7 +83,7 @@ tests:
                 - serviceAccountToken:
                     path: token
                     audience: openbao
-                    expirationSeconds: 3600
+                    expirationSeconds: 86400
               defaultMode: 0400
       - matchRegex:
           path: spec.template.spec.initContainers[0].startupProbe.exec.command[2]

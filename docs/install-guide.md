@@ -246,7 +246,7 @@ after a failure or Ctrl-C. It needs Podman or Docker, Git, OpenSSL,
 [mise](https://mise.jdx.dev) and its `just`; mise installs the other tools.
 
 ```bash
-just test-k8s               # all scenarios, about five minutes
+just test-k8s               # all scenarios, about 15 minutes
 just test-k8s kubernetes    # one scenario
 just test-k8s --keep        # keep the cluster, and print how to inspect and remove it
 ```
@@ -254,6 +254,7 @@ just test-k8s --keep        # keep the cluster, and print how to inspect and rem
 | Scenario | What it checks |
 | --- | --- |
 | `kubernetes` | Default login with the OpenTofu module's roles and custom hostnames, restarts, and refused logins |
+| `renewal` | Agents renew their OpenBao token after a 10-minute login token would have expired |
 | `restarts` | AppRole first start, container restarts and pod replacement |
 | `relogin` | AppRole login again at the token limit, and certificate renewal |
 | `outage` | AppRole delivery stops, then returns |
@@ -863,6 +864,23 @@ bao write auth/kubernetes/role/genesis \
 > to your `fullnameOverride`/`nameOverride`. Request renewable **service** tokens
 > (TTL 1h / max TTL 4h), not nonrenewable batch tokens.
 
+**Keep the ServiceAccount token valid for longer than the OpenBao token.** OpenBao stores
+the ServiceAccount token from the login and checks it again at every renewal. Once that
+token has expired, renewals fail, the Agent logs in again, and the service restarts.
+Kubernetes replaces a projected token only after 80% of its lifetime, so a login may use
+one with a fifth of its life left:
+
+`tokenExpirationSeconds` / 5 must be greater than `token_max_ttl` (in seconds).
+
+The charts request 86400 seconds (24 hours), which leaves at least 4.8 hours and covers a
+`token_max_ttl` of 4 hours. If you raise `token_max_ttl`, raise the request too; native
+login (§3.10) accepts at most 86400. An API server with a lower
+`--service-account-max-token-expiration` shortens the token; then lower `token_max_ttl`.
+
+The default was 3600 until chart 0.7.6. If your values set `tokenExpirationSeconds: 3600`, or
+you upgrade with `--reuse-values`, set it to `86400`. A longer token stays useful to a
+thief for longer, but it works only for its audience and only while its pod exists.
+
 ### 3.3 KV v2 seed/pepper (cryptographic identity)
 
 These are **first-install** commands, not an automatic repair/rerun script.
@@ -1200,7 +1218,7 @@ openbao:
     role: permesi              # genesis for the other component
     tokenPath: /var/run/secrets/openbao-native/token
     audience: openbao
-    tokenExpirationSeconds: 3600
+    tokenExpirationSeconds: 86400
 serviceAccount:
   automount: false
 tls:
@@ -1210,7 +1228,7 @@ tls:
 The role binds the exact application SA/namespace and audience as in §3.2.
 `authMount` is relative (nested mounts supported), `role`/`audience` nonblank,
 `tokenPath` normalized inside a dedicated non-root directory, and requested
-expiration is `600..86400` seconds. The app alone gets a read-only `0400` JWT
+expiration is `600..86400` seconds; the rule in §3.2 applies here too. The app alone gets a read-only `0400` JWT
 projection; Kubernetes controls the actual issued lifetime.
 
 The chart emits `<PREFIX>_OPENBAO_AUTH_METHOD` and
@@ -1258,7 +1276,7 @@ permesi:
         mount: kubernetes
         role: permesi                        # permesi-agent with the OpenTofu module's role
         audience: openbao
-        tokenExpirationSeconds: 3600
+        tokenExpirationSeconds: 86400
       ca:
         existingConfigMap: openbao-ca        # public OpenBao CA; omit for public-root OpenBao
         key: ca.crt

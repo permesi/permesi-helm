@@ -143,8 +143,12 @@ class Cluster:
             run(self.runtime, "save", *(["--format", "oci-archive"] if self.runtime == "podman" else []),
                 "-o", archive, name)
         finally:
-            # The image keeps its own tag, so this removes only the extra name.
-            run(self.runtime, "rmi", name, check=False)
+            # The image keeps its own tag, so this removes only the extra name, also after Ctrl-C.
+            held, STOP["hold"] = STOP["hold"], True
+            try:
+                run(self.runtime, "rmi", name, check=False, timeout=60)
+            finally:
+                STOP["hold"] = held
         run("kind", "load", "image-archive", "--name", self.name, archive, env=self.env)
         archive.unlink()
         node = [self.runtime, "exec", self.name + "-control-plane"]
@@ -258,21 +262,22 @@ def main():
     work = Path(tempfile.mkdtemp(prefix="permesi-test-k8s-"))
     cluster, created, code = Cluster(args.runtime, work), False, 1
     try:
-        for reference in args.images.values():
-            run(args.runtime, "image", "inspect", reference)
-        checkout, commit = application(args, work)
-        say(f"Creating Kind cluster {cluster.name} with {args.runtime}; application {commit[:12]}")
-        if cluster.leftovers():
-            raise RuntimeError(f"a cluster named {cluster.name} already exists")
-        created = True
-        cluster.create()
-        images = {service: cluster.load(service, name, work) for service, name in args.images.items()}
-        code = scenarios(args, cluster, work, checkout, commit, images)
-        STOP["hold"] = True
+        try:
+            for reference in args.images.values():
+                run(args.runtime, "image", "inspect", reference)
+            checkout, commit = application(args, work)
+            say(f"Creating Kind cluster {cluster.name} with {args.runtime}; application {commit[:12]}")
+            if cluster.leftovers():
+                raise RuntimeError(f"a cluster named {cluster.name} already exists")
+            created = True
+            cluster.create()
+            images = {service: cluster.load(service, name, work) for service, name in args.images.items()}
+            code = scenarios(args, cluster, work, checkout, commit, images)
+        except RuntimeError as error:
+            say(f"error: {error}")
+        STOP["hold"] = True  # From here on a signal only changes the exit code.
     except Interrupted:
         say("\nInterrupted.")
-    except RuntimeError as error:
-        say(f"error: {error}")
     finally:
         STOP["hold"] = True
         stop_all()

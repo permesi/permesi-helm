@@ -25,6 +25,7 @@ import time
 
 
 MAIL = runpy.run_path(str(Path(__file__).with_name("tests") / "captured_mail.py"))
+KUBECTL = []  # set by main, for the summary after a failure
 
 def run(args, **kwargs):
     result = subprocess.run(args, text=True, capture_output=True, **kwargs)
@@ -42,6 +43,22 @@ def require(ok, message):
 
 def warn(message):
     print(('::warning::' if os.environ.get('GITHUB_ACTIONS') else 'WARN: ') + message, flush=True)
+
+
+def pod_summary():
+    """After a failure, show which containers restarted or are not ready. No logs, environment or messages."""
+    print(time.strftime('INFO: pods at %H:%M:%SZ', time.gmtime()), flush=True)
+    for pod in json.loads(run(KUBECTL + ['get', 'pods', '-o', 'json'], timeout=30))['items']:
+        leaving = ', terminating' if 'deletionTimestamp' in pod['metadata'] else ''
+        print(f"INFO: {pod['metadata']['name']} {pod['status'].get('phase')}{leaving}")
+        for item in pod['status'].get('initContainerStatuses', []) + pod['status'].get('containerStatuses', []):
+            state, detail = next(iter(item.get('state', {}).items()), ('unknown', {}))
+            text = f"{item['name']}: ready={item['ready']} restarts={item['restartCount']} {state}"
+            text += ''.join(f' {key}={detail[key]}' for key in ('startedAt', 'exitCode', 'reason') if key in detail)
+            last = item.get('lastState', {}).get('terminated')
+            if last:
+                text += f"; before: exitCode={last.get('exitCode')} reason={last.get('reason')} finishedAt={last.get('finishedAt')}"
+            print('INFO:   ' + text, flush=True)
 
 
 def fullname(release, chart):
@@ -196,6 +213,7 @@ def main():
     parser.add_argument('--rotation-timeout', type=int, default=240)
     a = parser.parse_args()
     k = ['kubectl', '--context', a.context, '-n', a.namespace]
+    KUBECTL[:] = k
     locked = json.loads(Path(__file__).with_name('lock.json').read_text())
     def kj(*args):
         return json.loads(run(k + list(args) + ['-o', 'json']))
@@ -542,7 +560,9 @@ def main():
         cmd = ['python3', __file__, '--context', a.context, '--namespace', a.namespace,
                '--release', a.release, '--helper-fullname', qs,
                '--openbao-deployment', openbao_deployment, '--postgres-pod', postgres_pod]
-        print(run(cmd, env=dict(os.environ, QS_ADMISSION_BIN=binary)), flush=True)
+        # Its output is as safe as this one's, and says what failed.
+        if subprocess.run(cmd, env=dict(os.environ, QS_ADMISSION_BIN=binary)).returncode:
+            raise RuntimeError('runtime verification of the replacement pods failed')
 
 
 if __name__ == '__main__':
@@ -550,4 +570,9 @@ if __name__ == '__main__':
         main()
     except Exception as error:
         print(f'FAIL: {error}', flush=True)
+        try:
+            if KUBECTL:
+                pod_summary()
+        except Exception as problem:
+            print(f'INFO: no pod summary ({type(problem).__name__})', flush=True)
         raise SystemExit(1)

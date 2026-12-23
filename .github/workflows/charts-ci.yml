@@ -171,7 +171,7 @@ jobs:
             echo "real_deps_needed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed="$(git diff --name-only "origin/${TARGET_BRANCH}"...HEAD -- charts docs/examples scripts/quickstart scripts/ci .github/workflows/charts-ci.yml .ct.yaml)"
+          changed="$(git diff --name-only "origin/${TARGET_BRANCH}"...HEAD -- charts docs/examples scripts/quickstart scripts/ci .github/workflows/charts-ci.yml .ct.yaml .justfile)"
           if [[ -n "${changed}" ]]; then
             echo "real_deps_needed=true" >> "$GITHUB_OUTPUT"
           else

@@ -34,21 +34,18 @@ APPLICATION = "https://github.com/permesi/permesi.git"
 SCENARIOS = ("kubernetes", "restarts", "relogin", "outage", "cap")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RUNNING = set()
+STOP = {"signal": 0, "hold": False}
 
 
 class Interrupted(Exception):
     pass
 
 
-def ignore_signals():
-    for number in SIGNALS:
-        signal.signal(number, signal.SIG_IGN)
-
-
 def interrupt(number, _frame):
-    # just, mise and uv can pass the same signal on again; it must not stop the cleanup.
-    ignore_signals()
-    raise Interrupted(number)
+    """Raise once. just, mise and uv can pass the same signal on again during the cleanup."""
+    first, STOP["signal"] = not STOP["signal"], STOP["signal"] or number
+    if first and not STOP["hold"]:
+        raise Interrupted
 
 
 def say(message):
@@ -60,16 +57,30 @@ def say(message):
 
 def start(command, **kwargs):
     """Start a command in its own process group, so that only this script handles Ctrl-C."""
-    process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                               stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True, **kwargs)
-    RUNNING.add(process)
+    held, STOP["hold"] = STOP["hold"], True  # A signal must not come between start and registration.
+    try:
+        process = subprocess.Popen([str(part) for part in command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True,
+                                   **kwargs)
+        RUNNING.add(process)
+    finally:
+        STOP["hold"] = held
+    if STOP["signal"] and not held:
+        raise Interrupted
     return process
 
 
-def run(*command, check=True, **kwargs):
+def run(*command, check=True, timeout=None, **kwargs):
     process = start(command, **kwargs)
-    output = process.communicate()[0]
-    RUNNING.discard(process)
+    try:
+        output = process.communicate(timeout=timeout)[0]
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        raise RuntimeError(f"{command[0]} did not finish in {timeout} seconds") from None
+    finally:
+        if process.returncode is not None:
+            RUNNING.discard(process)
     if check and process.returncode:
         raise RuntimeError(f"{command[0]} failed (exit {process.returncode}):\n{output[-3000:]}")
     return output.strip()
@@ -90,9 +101,11 @@ def stop_all():
 class Cluster:
     def __init__(self, runtime, work):
         self.runtime = runtime
-        self.name = "permesi-test-k8s-" + uuid.uuid4().hex[:8]
+        self.name = "permesi-test-k8s-" + uuid.uuid4().hex[:12]
         self.kubeconfig = work / "kubeconfig"
-        self.env = {**os.environ, "KIND_EXPERIMENTAL_PROVIDER": runtime, "KUBECONFIG": str(self.kubeconfig)}
+        # Helm's own variables would take precedence over the kubeconfig.
+        self.env = {**{key: value for key, value in os.environ.items() if not key.startswith("HELM_KUBE")},
+                    "KIND_EXPERIMENTAL_PROVIDER": runtime, "KUBECONFIG": str(self.kubeconfig)}
 
     def create(self):
         # Rootless Podman may need its cgroup controllers delegated.
@@ -103,23 +116,30 @@ class Cluster:
         run(*scope, "kind", "create", "cluster", "--name", self.name, "--wait", "5m", env=self.env)
 
     def leftovers(self):
-        return run(self.runtime, "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={self.name}")
+        return run(self.runtime, "ps", "-aq", "--filter", f"label=io.x-k8s.kind.cluster={self.name}",
+                   timeout=60)
 
     def delete(self):
-        # An interrupted creation can still add its container after the first attempt.
-        for _ in range(5):
-            run("kind", "delete", "cluster", "--name", self.name, env=self.env, check=False)
-            if not self.leftovers():
+        # An interrupted creation can still add its container late, so look twice.
+        empty = 0
+        for _ in range(8):
+            try:
+                run("kind", "delete", "cluster", "--name", self.name, env=self.env, check=False, timeout=120)
+                empty = 0 if self.leftovers() else empty + 1
+            except RuntimeError as error:
+                say(f"error: {error}")
+                empty = 0
+            if empty == 2:
                 return True
-            time.sleep(2)
+            time.sleep(1)
         return False
 
     def load(self, service, reference, work):
         """Load a local image and return chart values that pin the manifest in the node."""
         repository, tag = f"localhost/permesi-test-k8s/{service}", self.name
         name, archive = f"{repository}:{tag}", work / f"{service}.tar"
-        run(self.runtime, "tag", reference, name)
         try:
+            run(self.runtime, "tag", reference, name)
             run(self.runtime, "save", *(["--format", "oci-archive"] if self.runtime == "podman" else []),
                 "-o", archive, name)
         finally:
@@ -133,8 +153,9 @@ class Cluster:
         digest, = [row[2] for row in rows if row[0] == name]
         # The charts require a digest, and the archive import records only the tag.
         run(*images, "tag", "--force", name, f"{repository}@{digest}")
-        for attempt in range(20):
-            if f"{repository}@{digest}" in run(*node, "crictl", "inspecti", f"{repository}@{digest}", check=False):
+        for _ in range(30):
+            listed = json.loads(run(*node, "crictl", "images", "-o", "json"))["images"]
+            if any(f"{repository}@{digest}" in (image.get("repoDigests") or []) for image in listed):
                 return {"repository": repository, "tag": tag, "digest": digest, "pullPolicy": "Never"}
             time.sleep(1)
         raise RuntimeError(f"the node does not offer the local {service} image")
@@ -151,7 +172,7 @@ def application(args, work):
         source = source.as_uri()
     checkout = work / "application"
     run("git", "init", "--quiet", checkout)
-    run("git", "-C", checkout, "fetch", "--quiet", "--depth", "1", source or APPLICATION, revision)
+    run("git", "-C", checkout, "fetch", "--quiet", "--depth", "1", "--", source or APPLICATION, revision)
     commit = run("git", "-C", checkout, "rev-parse", "FETCH_HEAD")
     run("git", "-C", checkout, "-c", "advice.detachedHead=false", "checkout", "--quiet", commit)
     module = checkout / "openbao/contrib/opentofu"
@@ -206,7 +227,7 @@ def arguments():
     parser.add_argument("--runtime", choices=("podman", "docker"), default=os.environ.get("KIND_EXPERIMENTAL_PROVIDER"),
                         help="container runtime (default: podman if it works, otherwise docker)")
     parser.add_argument("--keep", action="store_true", help="keep the cluster for inspection")
-    args = parser.parse_args()
+    args = parser.parse_intermixed_args()
     unknown = set(args.scenarios) - set(SCENARIOS)
     if unknown:
         parser.error(f"unknown scenario: {', '.join(sorted(unknown))}; choose from {', '.join(SCENARIOS)}")
@@ -214,6 +235,10 @@ def arguments():
     if any(not re.fullmatch(r"(permesi|genesis)=[^@\s]*[^/@\s]:[^:/@\s]+", image) for image in args.image):
         parser.error("--image needs permesi=NAME:TAG or genesis=NAME:TAG")
     args.images = dict(image.split("=", 1) for image in args.image)
+    if len(args.images) != len(args.image):
+        parser.error("give each service one --image")
+    if os.pathsep in tempfile.gettempdir():
+        parser.error("TMPDIR must not contain a colon: KUBECONFIG would become a list of files")
     if not args.app_revision:
         args.app_revision = json.loads((ROOT / "scripts/quickstart/lock.json").read_text())["appRevision"]
     missing = [tool for tool in ("bao", "git", "helm", "kind", "kubectl", "openssl", "tofu") if not shutil.which(tool)]
@@ -237,17 +262,19 @@ def main():
             run(args.runtime, "image", "inspect", reference)
         checkout, commit = application(args, work)
         say(f"Creating Kind cluster {cluster.name} with {args.runtime}; application {commit[:12]}")
+        if cluster.leftovers():
+            raise RuntimeError(f"a cluster named {cluster.name} already exists")
         created = True
         cluster.create()
         images = {service: cluster.load(service, name, work) for service, name in args.images.items()}
         code = scenarios(args, cluster, work, checkout, commit, images)
-    except Interrupted as stopped:
-        code = 128 + stopped.args[0]
+        STOP["hold"] = True
+    except Interrupted:
         say("\nInterrupted.")
     except RuntimeError as error:
         say(f"error: {error}")
     finally:
-        ignore_signals()
+        STOP["hold"] = True
         stop_all()
         if created and args.keep:
             for path in work.iterdir():
@@ -263,7 +290,7 @@ def main():
                     say(f"error: containers of {cluster.name} remain; remove them with {args.runtime}")
                     code = code or 1
             shutil.rmtree(work, ignore_errors=True)
-    return code
+    return 128 + STOP["signal"] if STOP["signal"] else code
 
 
 if __name__ == "__main__":

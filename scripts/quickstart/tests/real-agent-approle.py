@@ -28,7 +28,6 @@ from pathlib import Path
 import re
 import secrets
 import shutil
-import socket
 import subprocess
 import tarfile
 import tempfile
@@ -190,15 +189,19 @@ class Stack:
         # Readiness reaches the Service after a short delay.
         self.kube("exec", "openbao", "--", "sh", "-c",
                   "for i in $(seq 60); do nc -z -w 1 postgres 5432 && exit 0; sleep 1; done; exit 1")
-        with socket.socket() as probe:
-            probe.bind(("127.0.0.1", 0))
-            port = probe.getsockname()[1]
-        self.address = f"https://127.0.0.1:{port}"
-        self.forward = subprocess.Popen([*self.k, "port-forward", "pod/openbao", f"{port}:8200"],
-                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        # kubectl picks a free port itself, so scenarios that run together cannot collide.
+        log = self.work / "port-forward.log"
+        with log.open("w") as output:
+            self.forward = subprocess.Popen([*self.k, "port-forward", "pod/openbao", ":8200"],
+                                            stdout=output, stderr=subprocess.DEVNULL)
         for _ in range(60):
-            if self.bao("status", check=False).returncode == 0:
-                return
+            port = re.search(r"127\.0\.0\.1:(\d+)", log.read_text())
+            if port:
+                self.address = f"https://127.0.0.1:{port[1]}"
+                if self.bao("status", check=False).returncode == 0:
+                    return
+            elif self.forward.poll() is not None:
+                break
             time.sleep(.5)
         raise RuntimeError("OpenBao did not become reachable")
 

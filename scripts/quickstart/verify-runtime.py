@@ -40,6 +40,10 @@ def require(ok, message):
     print(f"PASS: {message}", flush=True)
 
 
+def warn(message):
+    print(('::warning::' if os.environ.get('GITHUB_ACTIONS') else 'WARN: ') + message, flush=True)
+
+
 def fullname(release, chart):
     return release if chart in release else f"{release}-{chart}"
 
@@ -339,6 +343,23 @@ def main():
                 recipient = verify_signup(k, qs, output, tls, ports['permesi'], ports['genesis'], postgres_pod=postgres_pod)
                 require(True, 'real OPAQUE signup/finish 201; captured verification requires the registering browser and rejects replay')
                 return recipient
+        def reopen(svc, pod):
+            backend_forwards[svc].close()
+            backend_forwards[svc] = forward('pod/' + pod)
+            ports[svc] = backend_forwards[svc].port
+        def application_state(svc, pod, restarts):
+            """Say whether the application restarted, naming only known exit reasons from its log."""
+            now = next(s for s in kj('get', 'pod', pod)['status']['containerStatuses'] if s['name'] == svc)
+            state = f"ready={now['ready']}, restarts since the Agent stopped={now['restartCount'] - restarts}"
+            if now['restartCount'] == restarts:
+                return state
+            log = subprocess.run(k + ['logs', pod, '-c', svc, '--previous'], text=True, capture_output=True).stdout
+            reasons = [reason for reason in ('openbao_agent_token_replaced', 'openbao_token_max_ttl_reached',
+                                             'openbao_token_renewal_failed', 'openbao_db_lease_renewal_failed',
+                                             'openbao_db_lease_max_ttl_reached', 'database_healthcheck_failed')
+                       if reason in log]
+            exit_code = now.get('lastState', {}).get('terminated', {}).get('exitCode')
+            return f"{state}, exit={exit_code}, reason={', '.join(reasons) or 'none known'}"
         try:
             for svc, p in selected.items():
                 backend_forwards[svc] = forward('pod/' + p['metadata']['name'])
@@ -420,8 +441,10 @@ def main():
                 require(True, 'the original captured message survived SMTP listener renewal')
                 for svc, p in selected.items():
                     pod = p['metadata']['name']
-                    baseline = kj('get', 'pod', pod)['status']['initContainerStatuses']
-                    old = next(s['restartCount'] for s in baseline if s['name'] == 'openbao-agent')
+                    baseline = kj('get', 'pod', pod)['status']
+                    old = next(s['restartCount'] for s in baseline['initContainerStatuses'] if s['name'] == 'openbao-agent')
+                    old_app = next(s['restartCount'] for s in baseline['containerStatuses'] if s['name'] == svc)
+                    failed = False
                     # Restart ONLY the Agent. Shared TLS/socket emptyDirs survive.
                     subprocess.run(k + ['exec', pod, '-c', 'openbao-agent', '--', 'kill', '-TERM', '1'], capture_output=True)
                     deadline = time.monotonic() + 120
@@ -431,9 +454,18 @@ def main():
                         if s['restartCount'] > old and s.get('ready'):
                             result = proxy(pod, 'read', '-field=display_name', 'auth/token/lookup-self')
                             if result.returncode == 0:
-                                https(svc, '/ready')
-                                require(True, f'{svc}: Agent-only restart recovered authenticated socket and HTTPS readiness')
-                                break
+                                try:
+                                    if failed:
+                                        reopen(svc, pod)  # it does not survive an application restart
+                                    https(svc, '/ready')
+                                except RuntimeError as error:
+                                    failed = True
+                                    time.sleep(5)  # Kubernetes reports a container restart a little later
+                                    warn(f'{svc}: HTTPS after the Agent restart: {error}; '
+                                         + application_state(svc, pod, old_app))
+                                else:
+                                    require(True, f'{svc}: Agent-only restart recovered authenticated socket and HTTPS readiness')
+                                    break
                         time.sleep(2)
                     else:
                         raise RuntimeError(f'{svc}: Agent-only restart did not recover')

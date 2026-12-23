@@ -1,6 +1,7 @@
 """Check the exact Mailpit recipient, single capability and private signup evidence."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from io import StringIO
 import json
 import runpy
 from pathlib import Path
@@ -20,13 +21,15 @@ def message(address=EMAIL, link=LINK, **fields):
 
 
 @contextmanager
-def capture(summaries, full, status=200):
+def capture(summaries, full, *statuses):
+    """Answer with each status in turn, then keep the last one (200 by default)."""
+    statuses = list(statuses) or [200]
     paths = []
     class Api(BaseHTTPRequestHandler):
         def do_GET(self):
             paths.append(self.path)
             payload = full if self.path == "/api/v1/message/test-id" else {"messages": summaries}
-            self.send_response(status)
+            self.send_response(statuses.pop(0) if len(statuses) > 1 else statuses[0])
             self.end_headers()
             self.wfile.write(json.dumps(payload).encode())
         def log_message(self, *args):
@@ -88,9 +91,23 @@ class CapturedMail(unittest.TestCase):
 
     def test_mailpit_errors_fail_closed(self):
         with capture([], {}, 403) as (port, paths):
-            with self.assertRaisesRegex(RuntimeError, "Mailpit request failed"):
+            with self.assertRaisesRegex(RuntimeError, r"Mailpit request failed \(HTTP 403\)"):
                 MAIL["captured_link"](port, EMAIL)
             self.assertEqual(len(paths), 1)
+
+    def test_a_passing_mailpit_error_is_reported_and_retried(self):
+        for statuses in ((500, 200), (200, 404, 200)):
+            with self.subTest(statuses), capture([message()], message(), *statuses) as (port, _):
+                with redirect_stdout(StringIO()) as output:
+                    self.assertEqual(MAIL["captured_link"](port, EMAIL), LINK)
+                self.assertIn(f"(HTTP {max(statuses)}); retrying", output.getvalue())
+                self.assertNotIn(EMAIL, output.getvalue())
+
+    def test_a_lasting_mailpit_error_fails_at_the_deadline_with_its_status(self):
+        with capture([], {}, 500) as (port, paths), redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(RuntimeError, r"Timed out .* \(HTTP 500\)"):
+                MAIL["captured_link"](port, EMAIL, timeout=1.5)
+            self.assertGreater(len(paths), 1)
 
 
 if __name__ == "__main__":

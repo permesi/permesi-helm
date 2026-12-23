@@ -240,9 +240,39 @@ Run `scripts/quickstart/tests/real-auth-modes.py` with explicit context, absent
 to Agent. It checks real HTTPS/admission, wrong-audience rejection without a DB
 lease, and native token revocation with fail-closed application restart.
 
-`scripts/quickstart/tests/real-agent-approle.py` tests both Agent login methods on a
-kind cluster. It starts its own TLS OpenBao because the quickstart's has none. Its
-scenarios are independent; run each in its own `qv-approle-*` namespace.
+`just test-k8s` tests both Agent login methods. It creates a disposable Kind cluster with
+its own kubeconfig, runs every scenario in parallel, and deletes the cluster again, also
+after a failure or Ctrl-C. It needs Podman or Docker, Git, OpenSSL,
+[mise](https://mise.jdx.dev) and its `just`; mise installs the other tools.
+
+```bash
+just test-k8s               # all scenarios, about five minutes
+just test-k8s kubernetes    # one scenario
+just test-k8s --keep        # keep the cluster, and print how to inspect and remove it
+```
+
+| Scenario | What it checks |
+| --- | --- |
+| `kubernetes` | Default login with the OpenTofu module's roles and custom hostnames, restarts, and refused logins |
+| `restarts` | AppRole first start, container restarts and pod replacement |
+| `relogin` | AppRole login again at the token limit, and certificate renewal |
+| `outage` | AppRole delivery stops, then returns |
+| `cap` | The AppRole issuer reaches its token limit |
+
+Run one at a time: the scenarios check timing, and several clusters at once can make them
+fail.
+
+It uses the released images and fetches the matching application revision. To test
+application changes before a release, commit them, build and tag the images, and name both:
+
+```bash
+just test-k8s --app-source ../permesi --app-revision HEAD \
+  --image permesi=localhost/permesi:dev --image genesis=localhost/genesis:dev
+```
+
+The scenarios are in `scripts/quickstart/tests/real-agent-approle.py`. They start their own
+TLS OpenBao because the quickstart's has none. Charts CI runs `kubernetes` for every chart
+change, and all scenarios on `develop` and `main`.
 
 `scripts/quickstart/tests/real-browser-upgrade.py` accepts an explicit context,
 absent `qv-browser-*` namespace, application source and generated `--fixture`.

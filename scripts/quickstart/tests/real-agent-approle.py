@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Qualify both Agent login methods with real services on a disposable kind cluster.
 
+`just test-k8s` creates the cluster and runs these scenarios; see scripts/ci/test-k8s.py.
+
 The quickstart OpenBao has no TLS, which the delivery helper refuses. This driver
 therefore creates its own PostgreSQL and TLS OpenBao, applies the application's
 OpenTofu module unchanged, and installs both service charts with two replicas.
 
 Scenarios are independent and may run at the same time in separate namespaces:
-  kubernetes  default login: first start, Agent restart and pod replacement
+  kubernetes  default login with the module's roles and custom hostnames: first start,
+              Agent restart, pod replacement and refused logins
   restarts  first start, container restarts and pod replacement, production TTLs
   relogin   re-login at the token cap and certificate renewal
   outage    delivery stops until Agents need a login, then returns
@@ -75,6 +78,10 @@ class Stack:
         self.forward = None
         self.kubernetes = args.scenario == "kubernetes"
         self.reviewer = args.namespace + "-reviewer"
+        self.hosts = {service: [host] for service, host in HOSTS.items()}
+        if self.kubernetes:
+            self.hosts = {"permesi": ["auth.permesi.example.com", f"permesi.{args.namespace}.svc.cluster.local"],
+                          "genesis": ["genesis.permesi.example.com", f"genesis.{args.namespace}.svc.cluster.local"]}
 
     def kube(self, *arguments, **kwargs):
         return run([*self.k, *arguments], **kwargs)
@@ -204,6 +211,12 @@ class Stack:
         env = self.environment(self.root_token)
         env.update({"TF_VAR_database_host": "postgres", "TF_VAR_database_sslmode": "disable"})
         env.update({f"TF_VAR_{name}_database_password": password for name, password in self.owners.items()})
+        if self.kubernetes:
+            self.enable_kubernetes_auth()  # the module adds its roles to an existing mount
+            for service in SERVICES:
+                env[f"TF_VAR_{service}_kubernetes_agent"] = json.dumps(
+                    {"namespace": self.args.namespace, "service_account": service})
+                env[f"TF_VAR_{service}_dns_sans"] = json.dumps(self.hosts[service])
         providers = Path(self.args.app_source) / "openbao/contrib/opentofu/.terraform/providers"
         plugins = [f"-plugin-dir={providers.resolve()}"] if providers.is_dir() else []
         run(["tofu", "init", "-input=false", "-lockfile=readonly", *plugins], cwd=module, env=env)
@@ -222,16 +235,20 @@ class Stack:
         self.operator = self.bao("token", "create", "-orphan", "-no-default-policy", "-ttl=2h", "-field=token", *policies)
 
     def enable_kubernetes_auth(self):
-        """Create the reviewer and roles from the installation guide, sections 3.1 and 3.2."""
+        """Create the mount and reviewer from the installation guide, section 3.1."""
         self.kube("create", "clusterrolebinding", self.reviewer, "--clusterrole=system:auth-delegator",
                   f"--serviceaccount={self.args.namespace}:default")
         self.bao("auth", "enable", "kubernetes")
         self.bao("write", "auth/kubernetes/config", "kubernetes_host=https://kubernetes.default.svc:443")
-        for service in SERVICES:
-            self.bao("write", f"auth/kubernetes/role/{service}", f"bound_service_account_names={service}",
-                     f"bound_service_account_namespaces={self.args.namespace}", "audience=openbao",
-                     f"token_policies={service},{service}-agent", "token_type=service",
-                     "token_no_default_policy=true", "token_ttl=1h", "token_max_ttl=4h")
+
+    def kubernetes_login(self, role, account, audience="openbao"):
+        """Try one login with a new ServiceAccount token and say how OpenBao answered."""
+        token = self.kube("create", "token", account, f"--audience={audience}", "--duration=10m")
+        login = self.bao("write", "-format=json", "auth/kubernetes/login", "-", check=False,
+                         input=json.dumps({"role": role, "jwt": token}))
+        if login.returncode == 0:
+            return "accepted"
+        return "refused" if "Code: 403" in login.stderr else "error"
 
     # --- charts ----------------------------------------------------------------
 
@@ -253,11 +270,13 @@ class Stack:
                     "enabled": True, "address": "https://openbao:8200", "ca": {"existingConfigMap": "openbao-ca"},
                     "auth": {"method": "approle", "approle": {
                         "roleId": {**source, "key": "agent"}, "issuer": {"roleId": {**source, "key": "issuer"}}}},
-                    "pki": {"role": f"{service}-runtime", "commonName": HOSTS[service],
-                            "dnsNames": [HOSTS[service]], "ttl": ttl}}}}
+                    "pki": {"role": f"{service}-runtime", "commonName": self.hosts[service][0],
+                            "dnsNames": self.hosts[service], "ttl": ttl}}}}
             if self.kubernetes:
                 # No method: this is the chart's default login.
-                values["openbao"]["agent"]["auth"] = {"role": service}
+                values["openbao"]["agent"]["auth"] = {"role": f"{service}-agent"}
+            if service in self.args.images:
+                values["image"] = self.args.images[service]
             if service == "permesi":
                 values["smtp"] = {"host": "mail.example.test", "from": "signup@example.test"}
                 values["admission"] = {"issuer": "https://genesis.permesi.localhost", "audience": "permesi"}
@@ -313,15 +332,15 @@ class Stack:
         with ThreadPoolExecutor() as pool:
             return {name for name, answer in zip(names, pool.map(ask, names)) if answer == "waiting"}
 
-    def certificates_served(self):
-        """Read each pod's leaf expiry and serial from the bundle that the Agent wrote."""
+    def certificates_served(self, *fields):
+        """Read each pod's leaf certificate from the bundle that the Agent wrote."""
         out = {}
         for name, pod in self.all_pods().items():
             service = pod["metadata"]["labels"]["app.kubernetes.io/name"]
             bundle = self.inside(name, "openbao-agent", f"sed -n '/BEGIN CERT/,/END CERT/p;/END CERT/q'"
                                  f" /var/run/{service}/tls/bundle.pem", check=False).stdout
             if "BEGIN CERT" in bundle:
-                out[name] = run(["openssl", "x509", "-noout", "-serial"], input=bundle)
+                out[name] = run(["openssl", "x509", "-noout", *(fields or ["-serial"])], input=bundle)
         return out
 
     def kill(self, pod, container):
@@ -373,7 +392,6 @@ def first_start(stack, ttl="24h", umbrella=False):
 
 
 def scenario_kubernetes(stack):
-    stack.enable_kubernetes_auth()
     stack.install()
     wait(lambda: all_ready(stack), 180, "both services become Ready with Kubernetes login and no bootstrap")
     pods = stack.all_pods()
@@ -381,6 +399,10 @@ def scenario_kubernetes(stack):
               not any(v["name"] in ("openbao-secret-id", "openbao-issuer", "openbao-issuer-scratch",
                                     "openbao-issuer-role-id", "openbao-agent-role-id") for v in pod["spec"]["volumes"])
               for pod in pods.values()), "Kubernetes mode runs no AppRole container and mounts no AppRole volume")
+    served = {name: sorted(re.findall(r"DNS:([^,\s]+)", text))
+              for name, text in stack.certificates_served("-ext", "subjectAltName").items()}
+    check(served == {name: sorted(stack.hosts[pod["metadata"]["labels"]["app.kubernetes.io/name"]])
+                     for name, pod in pods.items()}, "every certificate carries exactly its service's custom hostnames")
     victims = [stack.pods(service)[0] for service in SERVICES]
     names, logins = [pod["metadata"]["name"] for pod in victims], stack.logins()
     for pod in victims:
@@ -392,6 +414,13 @@ def scenario_kubernetes(stack):
     paths = [e["request"]["path"] for e in stack.audit() if e["type"] == "response" and not e.get("error")]
     check(paths.count("auth/kubernetes/login") >= 8 and "auth/approle/login" not in paths,
           "every Agent login used Kubernetes auth")
+    for service, other in (SERVICES, SERVICES[::-1]):
+        role = f"{service}-agent"
+        # Without an accepted login, a broken reviewer would pass every refusal below.
+        check(stack.kubernetes_login(role, service) == "accepted", f"{role} accepts its own ServiceAccount")
+        check(stack.kubernetes_login(role, other) == "refused", f"{role} refuses the {other} ServiceAccount")
+        check(stack.kubernetes_login(role, "default") == "refused", f"{role} refuses another ServiceAccount")
+        check(stack.kubernetes_login(role, service, "other") == "refused", f"{role} refuses another audience")
 
 
 def scenario_restarts(stack):
@@ -591,6 +620,8 @@ def main():
     parser.add_argument("--app-revision", required=True, help="application tag that matches the charts")
     parser.add_argument("--charts-dir", type=Path, default=ROOT / "charts")
     parser.add_argument("--node-runtime", default="podman", choices=("podman", "docker"))
+    parser.add_argument("--images", type=json.loads, default={},
+                        help="JSON chart image values per service (default: the charts' images)")
     parser.add_argument("--keep", action="store_true", help="keep the namespace for inspection")
     args = parser.parse_args()
     if not args.namespace.startswith("qv-approle-") or not args.context.startswith("kind-"):

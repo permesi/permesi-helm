@@ -387,6 +387,38 @@ jobs:
             --context "$(kubectl config current-context)" --app-source "$QS_APP_SOURCE" --fixture "$QS_FIXTURE" \
             --admission-bin "$RUNNER_TEMP/quickstart-admission/release/quickstart-admission"
 
+  agent-login:
+    # The live Agent login tests, with the released images. Every chart change runs the
+    # default login. Before a release, on develop and main, every scenario must pass;
+    # each gets its own runner because the timing checks need the CPU.
+    name: agent-login (${{ matrix.scenario }})
+    runs-on: ubuntu-latest
+    needs: lint
+    if: needs.lint.outputs.real_deps_needed == 'true'
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: >-
+          ${{ fromJSON((github.event_name == 'workflow_dispatch' ||
+          github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') &&
+          '["kubernetes", "restarts", "relogin", "outage", "cap"]' || '["kubernetes"]') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01 # v5.6.2
+        with:
+          install: false
+
+      - name: Run the scenario on a disposable cluster
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+        run: mise x just@1.59.0 -- just test-k8s "$SCENARIO" --runtime docker
+
   # The release checks this one job on develop.
   ci-ok:
     name: CI OK
@@ -397,6 +429,7 @@ jobs:
       - install
       - kind-smoke
       - real-dependencies
+      - agent-login
     runs-on: ubuntu-latest
     steps:
       - name: Require every job to have succeeded

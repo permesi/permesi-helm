@@ -30,8 +30,9 @@ You need Bash, Git, jq, [mise](https://mise.jdx.dev) and its `just`, the
    ```
 
    On `develop`, CI tests the published application images. On `sandbox` it tests
-   the application revision in `scripts/ci/development-app-revision`. The run on
-   `develop` is the one that gates the release.
+   the application revision in `scripts/ci/development-app-revision`. `develop` also
+   runs every `just test-k8s` scenario, not only `kubernetes`. The run on `develop` is
+   the one that gates the release.
 
 4. Wait for **CI OK** on `develop`, then publish.
 

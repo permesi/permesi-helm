@@ -198,6 +198,11 @@ def main():
     def ready(name):
         run(k + ['rollout', 'status', f'deploy/{name}', '--timeout=180s'])
         dep = kj('get', 'deploy', name)
+        # After a scale-down, rollout status can return while the removed pod still counts.
+        deadline = time.monotonic() + 60
+        while dep['status'].get('readyReplicas', 0) > dep['spec']['replicas'] and time.monotonic() < deadline:
+            time.sleep(1)
+            dep = kj('get', 'deploy', name)
         require(dep['status'].get('readyReplicas') == dep['spec']['replicas'] == 2,
                 f'{name}: two Ready replicas')
     def pods(name):

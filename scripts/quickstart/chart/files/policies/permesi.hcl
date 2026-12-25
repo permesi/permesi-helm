@@ -14,6 +14,7 @@ path "sys/leases/renew" {
 path "database/creds/permesi"                  { capabilities = ["read"] }
 path "secret/permesi/data/email-outbox"        { capabilities = ["read"] }
 path "secret/permesi/data/smtp"                { capabilities = ["read"] }
+path "secret/permesi/data/avatar-s3"           { capabilities = ["read"] }
 path "secret/permesi/data/config"              { capabilities = ["read"] }
 path "transit/permesi/datakey/plaintext/totp"  { capabilities = ["update"] }
 path "transit/permesi/decrypt/totp"            { capabilities = ["update"] }

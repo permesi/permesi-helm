@@ -301,6 +301,7 @@ def main():
             denials.append(('write', 'transit/genesis/sign/genesis-signing', 'input=cXVpY2tzdGFydA=='))
         else:
             denials.extend([('read', 'secret/permesi/data/email-outbox'), ('read', 'secret/permesi/data/smtp'),
+                            ('read', 'secret/permesi/data/avatar-s3'),
                             ('read', 'secret/permesi/data/config'),
                             ('write', 'transit/permesi/sign/oidc-signing', 'input=cXVpY2tzdGFydA==')])
         for args in denials:

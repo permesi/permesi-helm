@@ -38,7 +38,7 @@ bash scripts/quickstart/install.sh --context kind-permesi-helm-test \
 The default fetches the immutable SQL archive/checksum from
 `scripts/quickstart/lock.json`; image pins are also in that file (the OpenBao and
 PostgreSQL pins come from `scripts/quickstart/openbao-images.json`). PostgreSQL
-19.0 and HTTP dev OpenBao 2.7.3 are internal ClusterIP workloads. Bootstrap runs
+19.0 and HTTP dev OpenBao 2.7.4 are internal ClusterIP workloads. Bootstrap runs
 schema acquisition → authenticated owner SQL → OpenBao configuration before
 application startup succeeds. Two replicas of each backend use Agent, real TLS and
 exact SA-bound Kubernetes roles. No OpenTofu is needed.
@@ -1269,8 +1269,8 @@ permesi:
       address: https://openbao.example.com:8200   # OpenBao origin, not the socket
       image:
         repository: docker.io/openbao/openbao
-        tag: "2.7.3"
-        digest: "sha256:b9418c63e2185157d8ee8689a8a93265d5aadad677d6320156172bd42ad3b10b"
+        tag: "2.7.4"
+        digest: "sha256:e4041d79e8d97bb94101afcaf3aee114717f4173ca2c68576ef6c815aaa5475f"
         pullPolicy: IfNotPresent
       auth:
         mount: kubernetes

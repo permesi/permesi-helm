@@ -163,7 +163,7 @@ as destinations.
 |---|---|---|
 | `openbao.agent.enabled` | `false` | opt-in native sidecar |
 | `openbao.agent.address` | `""` | required HTTP(S) OpenBao origin when enabled |
-| `openbao.agent.image.{repository,tag,digest,pullPolicy}` | `docker.io/openbao/openbao`, `2.7.3`, pinned digest, `IfNotPresent` | must be an `*/openbao` repository with a digest |
+| `openbao.agent.image.{repository,tag,digest,pullPolicy}` | `docker.io/openbao/openbao`, `2.7.4`, pinned digest, `IfNotPresent` | must be an `*/openbao` repository with a digest |
 | `openbao.agent.auth.method` | `kubernetes` | `kubernetes` (recommended) or `approle` (optional) |
 | `openbao.agent.auth.{mount,role,audience,tokenExpirationSeconds}` | `kubernetes`, required role, `openbao`, `86400` | `kubernetes` only; projected token audience must match the OpenBao role, and the lifetime must be more than five times its `token_max_ttl` |
 | `openbao.agent.auth.approle.roleId.{existingSecret,existingConfigMap,key}` | `""` / `""` / `role_id` | RoleID of `genesis-agent`; set exactly one source |

@@ -109,7 +109,7 @@ required in this mode. See `docs/install-guide.md` §4 and
 `docs/examples/openbao-shared.yaml`.
 
 - **Leaf reissue/reload vs CA rollout.** OpenBao Agent renders a replacement leaf
-  as expiry approaches. OpenBao 2.7.3 uses its own certificate lifetime calculation
+  as expiry approaches. OpenBao 2.7.4 uses its own certificate lifetime calculation
   for `pkiCert` and ignores `openbao.agent.pki.renewalThreshold`
   ([details](install-guide.md#43-startup-gate)). Allow time for issuance, rendering and the backend's one-second
   poll. Mount the bundle directory so the application can see replacements.
@@ -309,7 +309,7 @@ environment.
 
 The Permesi and Genesis charts require `image.digest` and, with the Agent
 enabled, `openbao.agent.image.digest` on an `*/openbao` repository (the Agent
-default is the pinned OpenBao 2.7.3). A `sha256:<64 lowercase hex>` digest wins
+default is the pinned OpenBao 2.7.4). A `sha256:<64 lowercase hex>` digest wins
 over `tag` and renders `repository@digest`, so changing a tag while keeping a
 digest does not change the deployed image; update both together. The web chart
 still falls back to `repository:tag` without a digest. Agent image identity is

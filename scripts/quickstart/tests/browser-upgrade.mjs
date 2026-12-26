@@ -139,7 +139,7 @@ async function main() {
       !/^#token=[A-Za-z0-9_-]{43}$/.test(link.hash))
     throw new Error('mailbox returned an unexpected verification link');
   const registration = await call('Network.getCookies', { urls: [origin] });
-  if (!registration.cookies.some(c => c.name === 'permesi_signup' && c.secure && c.httpOnly))
+  if (!registration.cookies.some(c => /^(__Host-)?permesi_signup$/.test(c.name) && c.secure && c.httpOnly))
     throw new Error('secure signup browser binding missing');
   await navigate(link.href);
   await wait(`!location.hash && [...document.querySelectorAll('button')].some(b => b.textContent.trim() === 'Verify email')`, 'verification confirmation');

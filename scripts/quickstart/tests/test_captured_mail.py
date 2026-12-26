@@ -83,6 +83,8 @@ class CapturedMail(unittest.TestCase):
         binding = "permesi_signup=" + "a" * 43
         line = "pending-account binding=" + binding
         self.assertEqual(MAIL["signup_account"](account + "\n" + line), (EMAIL, binding))
+        prefixed = "__Host-" + binding
+        self.assertEqual(MAIL["signup_account"](account + "\npending-account binding=" + prefixed), (EMAIL, prefixed))
         for evidence in (account, line, account + "\n" + line + "\n" + line, account + "\n" + line[:-1]):
             with self.assertRaises(RuntimeError) as error:
                 MAIL["signup_account"](evidence)

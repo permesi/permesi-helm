@@ -26,7 +26,7 @@ class Unavailable(RuntimeError):
 def signup_account(output):
     """Require one synthetic identity and its binding from the private signup pipe."""
     emails = re.findall(r"pending-account email=(" + RECIPIENT + r")$", output, re.MULTILINE)
-    bindings = re.findall(r"^pending-account binding=(permesi_signup=" + TOKEN + r")$", output, re.MULTILINE)
+    bindings = re.findall(r"^pending-account binding=((?:__Host-)?permesi_signup=" + TOKEN + r")$", output, re.MULTILINE)
     if len(emails) != 1 or len(bindings) != 1:
         raise RuntimeError("Signup did not return one synthetic account and its browser binding")
     return emails[0], bindings[0]

@@ -142,7 +142,7 @@ def measure(kube, core, edge, binary, record, *, login_only=False):
             require(proof.returncode == 0, "legitimate OPAQUE client completed login proof")
         _, response = request("/v1/auth/opaque/login/finish", "POST", headers=auth, expect=(204,),
                               data={"email": email, "login_id": exchange["login_id"], "credential_finalization": result.strip()})
-        cookie = next(c.split(";")[0] for c in response.get_all("Set-Cookie") if c.startswith("permesi_session="))
+        cookie = next(c.split(";")[0] for c in response.get_all("Set-Cookie") if c.startswith(("__Host-permesi_session=", "permesi_session=")))
         browser = {"Cookie": cookie, "Origin": FRONTEND}
         def session():
             if api("/v1/auth/session", headers=browser)["session_kind"] != "full":

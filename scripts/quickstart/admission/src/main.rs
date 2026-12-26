@@ -128,9 +128,10 @@ fn run() -> Result<(), String> {
 fn main() { if let Err(err) = run() { eprintln!("FAIL: {err}"); std::process::exit(1); } }
 
 /// Require exactly the URL-safe 32-byte browser binding the signup API issues.
+/// Releases up to 0.6.9 issue it without the `__Host-` prefix.
 fn signup_binding(header: &str) -> Result<&str, &'static str> {
     let pair = header.split(';').next().unwrap_or_default();
-    let value = pair.strip_prefix("permesi_signup=").ok_or("Missing signup binding")?;
+    let value = pair.strip_prefix("__Host-").unwrap_or(pair).strip_prefix("permesi_signup=").ok_or("Missing signup binding")?;
     let mut bytes = [0u8; 32];
     match URL_SAFE_NO_PAD.decode_slice(value, &mut bytes) {
         Ok(32) => Ok(pair),
@@ -145,8 +146,10 @@ mod tests {
     #[test]
     fn signup_binding_requires_the_exact_cookie_and_length() {
         let value = URL_SAFE_NO_PAD.encode([1u8; 32]);
-        let pair = format!("permesi_signup={value}");
-        assert_eq!(signup_binding(&format!("{pair}; HttpOnly")), Ok(pair.as_str()));
+        for name in ["__Host-permesi_signup", "permesi_signup"] {
+            let pair = format!("{name}={value}");
+            assert_eq!(signup_binding(&format!("{pair}; HttpOnly")), Ok(pair.as_str()));
+        }
         for invalid in ["", "other=abc", "permesi_signup=", "permesi_signup=_", "permesi_signup=ab+="] {
             assert!(signup_binding(invalid).is_err());
         }

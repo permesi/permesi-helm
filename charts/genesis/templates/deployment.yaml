@@ -127,6 +127,8 @@ spec:
           env:
             - name: GENESIS_LOG_LEVEL
               value: {{ .Values.config.logLevel | quote }}
+            - name: GENESIS_LOG_FORMAT
+              value: {{ .Values.config.logFormat | quote }}
             {{- if $socketMode }}
             - name: GENESIS_SOCKET_PATH
               value: {{ .Values.config.socketPath | quote }}

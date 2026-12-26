@@ -136,6 +136,8 @@ spec:
           env:
             - name: PERMESI_LOG_LEVEL
               value: {{ .Values.config.logLevel | quote }}
+            - name: PERMESI_LOG_FORMAT
+              value: {{ .Values.config.logFormat | quote }}
             {{- if $socketMode }}
             - name: PERMESI_SOCKET_PATH
               value: {{ .Values.config.socketPath | quote }}

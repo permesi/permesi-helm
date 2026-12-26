@@ -42,6 +42,8 @@ config:
   port: 8080
   socketPath: ""
   logLevel: info
+  # json writes one object per line for log collectors; pretty is for reading in a terminal.
+  logFormat: json
 
 database:
   # The service refuses a DSN to a host that is not local unless it sets

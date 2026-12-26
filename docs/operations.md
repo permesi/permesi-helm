@@ -241,6 +241,16 @@ full native-auth supervisor/DB recovery is not claimed by the Agent quickstart.
   `terminationGracePeriodSeconds` at **60 s** (the backends' default) so the pod
   is not SIGKILLed mid-drain; sidecars must also finish within the same budget.
 
+### Logs
+
+Permesi and Genesis write one JSON object per line, so a log collector keeps a message
+and its `request_id` together. To read them in a terminal, set `config.logFormat: pretty`
+for the service; that format is coloured and uses several lines per event. If you already
+set `PERMESI_LOG_FORMAT` or `GENESIS_LOG_FORMAT` in `extraEnv`, move it to
+`config.logFormat` when you upgrade, so the variable is not listed twice. The setting needs
+application 0.6.8 or newer; older images ignore it. The Agent containers and the web
+server keep their own log formats.
+
 ## 6. High availability
 
 - Run `replicaCount: 2` (or more) with a PDB (`minAvailable: 1`) and HPA

@@ -49,6 +49,10 @@
         "logLevel": {
           "type": "string",
           "pattern": "^(error|warn|info|debug|trace|[0-5])$"
+        },
+        "logFormat": {
+          "type": "string",
+          "enum": ["json", "pretty"]
         }
       }
     },

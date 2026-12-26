@@ -269,3 +269,28 @@ tests:
     asserts:
       - notExists:
           path: spec.replicas
+
+  - it: writes JSON logs by default
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PERMESI_LOG_FORMAT
+            value: json
+
+  - it: writes logs for a terminal when asked
+    set:
+      config.logFormat: pretty
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PERMESI_LOG_FORMAT
+            value: pretty
+
+  - it: refuses an unknown log format
+    set:
+      config.logFormat: text
+    asserts:
+      - failedTemplate:
+          errorPattern: "logFormat"

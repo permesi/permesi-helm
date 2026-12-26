@@ -240,7 +240,9 @@ extraEnv:
     value: "permesi"
 
   # Trusted reverse-proxy CIDRs. Never use 0.0.0.0/0: list only the ingress
-  # peers that are allowed to overwrite client-IP headers.
+  # peers that are allowed to overwrite client-IP headers. Behind an ingress this is
+  # needed before opening sign-up: without it all visitors count as one client and
+  # share its request, sign-in and daily sign-up mail limits.
   - name: PERMESI_AUTH_TRUSTED_PROXIES
     value: "10.0.0.0/8,192.168.0.0/16"
 ```

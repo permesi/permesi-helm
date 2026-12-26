@@ -123,12 +123,14 @@ override the defaults:
   issuer/audience, or Permesi rejects the tokens.
 - `GENESIS_IP_HEADER` (default `CF-Connecting-IP`) and
   `GENESIS_COUNTRY_HEADER` (default `CF-IPCountry`) name the headers an edge sets.
-  They feed the token audit record only and never decide a request.
+  Both feed the token audit record. The address also decides whose share of the request
+  limits a call uses up; the country decides nothing.
 - `GENESIS_TRUSTED_PROXIES` (comma-separated CIDRs, empty by default) lists the
   peers Genesis accepts those headers from. From any other peer it records the
   address of the connection itself and no country. Behind an ingress or edge, set
   it to the addresses that hop connects from and make the hop overwrite both
-  headers; otherwise every record shows the ingress. A hop that sets only the
+  headers; otherwise every record shows the ingress and all visitors together get
+  the request limit of a single client. A hop that sets only the
   address has to delete an inbound country header, or a caller chooses the country
   that is recorded. A range covering every address (`0.0.0.0/0`, `::/0`) is
   refused. This setting needs an application image newer than 0.6.1: the 0.6.1

@@ -84,7 +84,7 @@ Install a published chart with:
 
 ```bash
 helm upgrade --install permesi oci://ghcr.io/permesi/charts/permesi-stack \
-  --version 0.7.10 --namespace permesi --create-namespace -f values.yaml
+  --version 0.7.11 --namespace permesi --create-namespace -f values.yaml
 ```
 
 Chart and image version 0.6.1 predate three behaviours this repository's `main`

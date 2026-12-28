@@ -99,7 +99,11 @@ GRANT permesi_runtime TO openbao_permesi_manager WITH ADMIN TRUE, INHERIT FALSE,
 GRANT genesis_runtime TO openbao_genesis_manager WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
 GRANT CONNECT ON DATABASE permesi TO openbao_permesi_manager;
 GRANT CONNECT ON DATABASE genesis TO openbao_genesis_manager;
-GRANT pg_signal_backend TO openbao_permesi_manager, openbao_genesis_manager;
+-- Revoking a lease ends the sessions of its login. A manager may do that for the logins it creates,
+-- because it inherits their rights. pg_signal_backend would allow it for the whole server.
+REVOKE pg_signal_backend FROM openbao_permesi_manager, openbao_genesis_manager;
+ALTER ROLE openbao_permesi_manager SET createrole_self_grant = 'inherit';
+ALTER ROLE openbao_genesis_manager SET createrole_self_grant = 'inherit';
 -- The Genesis connection manages credentials from the maintenance database.
 GRANT CONNECT ON DATABASE postgres TO openbao_genesis_manager;
 COMMIT;

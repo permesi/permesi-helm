@@ -143,8 +143,8 @@ check "runtime roles NOLOGIN, not superuser" sql_is "2" postgres \
   "SELECT count(*) FROM pg_roles WHERE rolname IN ('genesis_runtime','permesi_runtime') AND NOT rolcanlogin AND NOT rolsuper AND NOT rolcreaterole"
 check "owners hold runtime roles WITH ADMIN OPTION (canonical grant)" sql_is "2" postgres \
   "SELECT count(*) FROM pg_auth_members m WHERE m.admin_option AND (pg_get_userbyid(m.roleid),pg_get_userbyid(m.member)) IN (('genesis_runtime','openbao_genesis'),('permesi_runtime','openbao_permesi'))"
-check "owners hold pg_signal_backend (lease revocation)" sql_is "2" postgres \
-  "SELECT count(*) FROM pg_auth_members WHERE roleid='pg_signal_backend'::regrole AND pg_get_userbyid(member) IN ('openbao_genesis','openbao_permesi')"
+check "no role may end sessions of the whole server" sql_is "0" postgres \
+  "SELECT count(*) FROM pg_auth_members WHERE roleid='pg_signal_backend'::regrole"
 check "permesi_runtime has no CREATE on schema public" sql_is "f" permesi "SELECT has_schema_privilege('permesi_runtime','public','CREATE')"
 check "genesis_runtime has no CREATE on schema public" sql_is "f" genesis "SELECT has_schema_privilege('genesis_runtime','public','CREATE')"
 check "no cross-database CONNECT for the other owner" sql_is "false,false" postgres \

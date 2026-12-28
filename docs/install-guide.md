@@ -383,8 +383,9 @@ pg_cron-capable deployment if you use the canonical scheduled jobs (`cron_jobs.s
   maintenance. Do not configure OpenBao's rotate-root against these identities.
 - `openbao_permesi_manager` / `openbao_genesis_manager`: separate non-owner
   `LOGIN CREATEROLE` credential managers used only by OpenBao's database engine.
-  They receive own-DB CONNECT, pg_signal_backend and the matching runtime role's
-  ADMIN membership with INHERIT/SET disabled; no schema/database ownership.
+  They receive own-DB CONNECT and the matching runtime role's ADMIN membership with
+  INHERIT/SET disabled; no schema/database ownership. `createrole_self_grant` lets them
+  end the sessions of the logins they create, and of no others on the server.
 - `permesi_runtime` / `genesis_runtime`: `NOLOGIN` roles that hold all
   schema/table grants. OpenBao-minted short-lived login roles receive membership in
   the matching runtime role only — they never own objects, create schemas, or hold
@@ -462,7 +463,8 @@ GRANT CONNECT ON DATABASE genesis TO openbao_genesis_manager;
 -- 00_init.sql revokes PUBLIC connect on postgres; Genesis credential management
 -- runs through that maintenance database (§3.5).
 GRANT CONNECT ON DATABASE postgres TO openbao_genesis_manager;
-GRANT pg_signal_backend TO openbao_permesi_manager, openbao_genesis_manager;
+ALTER ROLE openbao_permesi_manager SET createrole_self_grant = 'inherit';
+ALTER ROLE openbao_genesis_manager SET createrole_self_grant = 'inherit';
 SQL
 ```
 

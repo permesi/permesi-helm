@@ -392,7 +392,8 @@ The quickstart bootstrap keeps the static schema owners `openbao_permesi` and
 `openbao_genesis` separate from the non-owner credential managers
 `openbao_permesi_manager` and `openbao_genesis_manager`. A manager gets only its
 matching runtime role's ADMIN option with INHERIT and SET disabled, CONNECT on
-its own database, CREATEROLE and pg_signal_backend. OpenBao rotates the manager
+its own database and CREATEROLE. `createrole_self_grant` lets it end the sessions
+of the logins it creates when a lease is revoked. OpenBao rotates the manager
 password immediately after first configuration and never resets it on a rerun.
 Schema-owner passwords stay stable for authenticated schema bootstrap and
 maintenance.

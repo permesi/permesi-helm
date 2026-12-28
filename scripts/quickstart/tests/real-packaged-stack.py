@@ -145,9 +145,6 @@ def main():
                 def pinned(reference):
                     repository, digest = reference.split("@")
                     return {"repository": repository, "digest": digest, "pullPolicy": "IfNotPresent"}
-                if args.genesis_outage:
-                    values["permesi"]["extraEnv"].extend([
-                        {"name": "PERMESI_OIDC_ISSUER", "value": "https://api.localhost:8443"}])
                 values["genesis"]["admissionSigningVersion"] = 1
                 quickstart = values["quickstart"]
                 quickstart.update(qualificationObservations=True, openbao={"image": pinned(args.openbao_image)},

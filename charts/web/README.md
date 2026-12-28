@@ -36,26 +36,11 @@ the user's machine:
 Do not set these to in-cluster Service names such as
 `http://permesi.permesi.svc.cluster.local`: the browser cannot resolve them.
 
-### Upgrade note: allowBuildDefaults
-
-Older releases defaulted all four keys to empty and relied on the image's
-baked endpoints. That behavior is no longer the default. If you are upgrading
-and cannot yet supply real endpoints, set:
-
-```yaml
-runtimeConfig:
-  allowBuildDefaults: true
-```
-
-This escape hatch restores the old fallback-to-image-baked-endpoints behavior
-and is **not recommended for production**, since it may silently contact the
-wrong environment. Prefer setting the four real values.
-
 ### extraEnv cannot reconfigure the WASM
 
 Setting `PERMESI_API_BASE_URL` or similar via `extraEnv`/`extraEnvFrom` does
-not configure the client: those variables are read at WASM build time, not by
-the served nginx container. Use `runtimeConfig.*` instead.
+not configure the client: the image contains no address of any instance, and the served nginx container
+does not read those variables. Use `runtimeConfig.*` instead.
 
 ## ConfigMap strategies
 

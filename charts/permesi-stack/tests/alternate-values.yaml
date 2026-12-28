@@ -62,6 +62,7 @@ permesi:
     ca:
       existingConfigMap: atlas-quickstart-public-ca
   auth:
+    oidcIssuer: https://api.localhost:8443
     frontendBaseUrl: https://localhost:7443
     corsAllowedOrigins: https://localhost:7443
     opaqueServerId: api.localhost
@@ -107,11 +108,9 @@ genesis:
         - token-backend.uq-alt.svc
         - token-backend.uq-alt.svc.cluster.local
         - genesis.localhost
-  extraEnv:
-  - name: GENESIS_ADMISSION_ISS
-    value: https://genesis.localhost:9443
-  - name: GENESIS_ADMISSION_AUD
-    value: permesi
+  admission:
+    issuer: https://genesis.localhost:9443
+    audience: permesi
   fullnameOverride: token-backend
 web:
   enabled: true

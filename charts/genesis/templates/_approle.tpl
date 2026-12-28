@@ -14,9 +14,12 @@
 {{/* UID of the issuer containers. It differs from the application and Agent UID. */}}
 {{- define "genesis.issuerUid" -}}10002{{- end -}}
 
-{{/* Arguments: role, roleIdFile, secretIdFile. */}}
+{{/* Arguments: namespace, role, roleIdFile, secretIdFile. */}}
 {{- define "genesis.approleMethodHCL" -}}
   method "approle" {
+{{- with .namespace }}
+    namespace   = {{ . | quote }}
+{{- end }}
     mount_path  = "auth/approle"
     exit_on_err = true
     config = {
@@ -39,7 +42,7 @@ vault {
 }
 
 auto_auth {
-  {{ include "genesis.approleMethodHCL" (dict "role" "genesis-agent-secret-id-issuer" "roleIdFile" "/var/run/secrets/openbao-issuer/role-id" "secretIdFile" "/var/run/openbao-issuer/wrapped") }}
+  {{ include "genesis.approleMethodHCL" (dict "namespace" .Values.openbao.namespace "role" "genesis-agent-secret-id-issuer" "roleIdFile" "/var/run/secrets/openbao-issuer/role-id" "secretIdFile" "/var/run/openbao-issuer/wrapped") }}
 
   sink "file" {
     config = {
@@ -127,6 +130,9 @@ capabilities:
   command: ["sh", "/openbao/config/secret-id-start.sh"]
   args:
     - --service=genesis
+    {{- with $.Values.openbao.namespace }}
+    - {{ printf "--namespace=%s" . | quote }}
+    {{- end }}
     - {{ printf "--openbao-url=%s" $agent.address | quote }}
     {{- if $agent.ca.existingConfigMap }}
     - {{ printf "--ca-file=/openbao/ca/%s" $agent.ca.key | quote }}

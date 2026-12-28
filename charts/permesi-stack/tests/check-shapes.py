@@ -27,15 +27,20 @@ def resources(result):
 
 # Disabled means the exact original component interfaces, not merely no Jobs.
 # Genesis has no default admission signing version: the core operator publishes it.
-defaults = resources(render(CHART, "--set", "web.runtimeConfig.allowBuildDefaults=true",
-                            "--set", "genesis.admissionSigningVersion=1",
-                            "--set", "permesi.smtp.host=mail.example.test,permesi.smtp.from=signup@example.test"))
+# The names of an instance have no default either.
+SETTINGS = {
+    "permesi": ("smtp.host=mail.example.test", "smtp.from=signup@example.test",
+                "admission.issuer=https://genesis.example.test", "auth.oidcIssuer=https://auth.example.test",
+                "auth.frontendBaseUrl=https://example.test", "auth.opaqueServerId=auth.example.test"),
+    "genesis": ("admissionSigningVersion=1", "admission.issuer=https://genesis.example.test"),
+    "web": ("runtimeConfig.apiBaseUrl=https://auth.example.test", "runtimeConfig.tokenBaseUrl=https://genesis.example.test",
+            "runtimeConfig.clientId=example", "runtimeConfig.opaqueServerId=auth.example.test"),
+}
+defaults = resources(render(CHART, *(part for name, values in SETTINGS.items()
+                                     for value in values for part in ("--set", f"{name}.{value}"))))
 components = {}
-for name in ("permesi", "genesis", "web"):
-    args = {"permesi": ["--set", "smtp.host=mail.example.test,smtp.from=signup@example.test"],
-            "web": ["--set", "runtimeConfig.allowBuildDefaults=true"],
-            "genesis": ["--set", "admissionSigningVersion=1"]}.get(name, [])
-    components.update(resources(render(Path("charts") / name, *args)))
+for name, values in SETTINGS.items():
+    components.update(resources(render(Path("charts") / name, *(part for value in values for part in ("--set", value)))))
 assert defaults == components, "disabled umbrella must equal the three component renders"
 assert not any(k in ("Job", "StatefulSet", "ClusterRole", "ClusterRoleBinding") for k, _ in defaults)
 print("PASS: disabled helper adds no resources and preserves every component manifest")

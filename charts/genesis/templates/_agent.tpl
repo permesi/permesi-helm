@@ -35,9 +35,12 @@ vault {
 
 auto_auth {
 {{- if include "genesis.agentApprole" . }}
-  {{ include "genesis.approleMethodHCL" (dict "role" "genesis-agent" "roleIdFile" "/var/run/secrets/openbao-approle/role-id" "secretIdFile" "/var/run/openbao-secret-id/wrapped") }}
+  {{ include "genesis.approleMethodHCL" (dict "namespace" .Values.openbao.namespace "role" "genesis-agent" "roleIdFile" "/var/run/secrets/openbao-approle/role-id" "secretIdFile" "/var/run/openbao-secret-id/wrapped") }}
 {{- else }}
   method "kubernetes" {
+{{- with .Values.openbao.namespace }}
+    namespace  = {{ . | quote }}
+{{- end }}
     mount_path = {{ printf "auth/%s" .Values.openbao.agent.auth.mount | quote }}
     config = {
       role       = {{ .Values.openbao.agent.auth.role | quote }}
@@ -98,5 +101,5 @@ template_config {
 {{- end -}}
 
 {{- define "genesis.agentProbeCommand" -}}
-bao token lookup -address="unix://{{ include "genesis.agentSocketPath" . }}" >/dev/null 2>&1{{ if not (default "" .Values.config.socketPath) }} && test -s {{ .Values.tls.pemBundlePath | quote }}{{ end }}
+bao token lookup{{ with .Values.openbao.namespace }} -namespace={{ . }}{{ end }} -address="unix://{{ include "genesis.agentSocketPath" . }}" >/dev/null 2>&1{{ if not (default "" .Values.config.socketPath) }} && test -s {{ .Values.tls.pemBundlePath | quote }}{{ end }}
 {{- end -}}

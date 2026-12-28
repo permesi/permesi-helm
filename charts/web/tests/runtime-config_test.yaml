@@ -82,23 +82,6 @@ tests:
           value: 'window.PERMESI_CONFIG = {"api_base_url":"https://api.example.com/x?a=1\u0026b=2\u0026c=\"quoted\"","client_id":"my-client-id","opaque_server_id":"api.example.com","token_base_url":"https://genesis.example.com"};'
         template: configmap-runtime.yaml
 
-  - it: permits blank values when allowBuildDefaults is true
-    set:
-      runtimeConfig:
-        allowBuildDefaults: true
-    asserts:
-      - hasDocuments:
-          count: 1
-        template: configmap-runtime.yaml
-      - matchRegex:
-          path: data["config.js"]
-          pattern: '"api_base_url":""'
-        template: configmap-runtime.yaml
-      - matchRegex:
-          path: spec.template.metadata.annotations["checksum/runtime-config"]
-          pattern: '^[0-9a-f]{64}$'
-        template: deployment.yaml
-
   - it: omits checksum and managed ConfigMap when existingConfigMap is set
     set:
       runtimeConfig:

@@ -57,6 +57,7 @@ permesi:
       secretKey: secret_id
 
   auth:
+    oidcIssuer: https://auth.permesi.example.com
     frontendBaseUrl: https://console.permesi.example.com
     corsAllowedOrigins: https://console.permesi.example.com
     opaqueServerId: auth.permesi.example.com
@@ -69,8 +70,6 @@ permesi:
     credentialSource: openbao
 
   extraEnv:
-    - name: PERMESI_OIDC_ISSUER
-      value: "https://auth.permesi.example.com"
     # Narrow trusted-proxy CIDRs (your ingress pods only). The edge MUST
     # overwrite X-Real-IP; never trust 0.0.0.0/0.
     - name: PERMESI_AUTH_TRUSTED_PROXIES
@@ -172,11 +171,23 @@ permesi:
         ports:
           - port: 465
             protocol: TCP
+      # Sign-in providers, the human check and S3 (docs/operations.md, section 7)
+      # - to:
+      #     - ipBlock:
+      #         cidr: 0.0.0.0/0
+      #         except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      #   ports:
+      #     - port: 443
+      #       protocol: TCP
 
 genesis:
   enabled: true
   # Transit version Genesis signs with; publish it in the core authority first.
   admissionSigningVersion: 1
+  # Must match permesi.admission exactly.
+  admission:
+    issuer: https://genesis.permesi.example.com
+    audience: permesi
 
   replicaCount: 2
   terminationGracePeriodSeconds: 60
@@ -202,11 +213,6 @@ genesis:
       secretKey: secret_id
 
   extraEnv:
-    # Must match permesi.admission.issuer / audience exactly (split trust).
-    - name: GENESIS_ADMISSION_ISS
-      value: "https://genesis.permesi.example.com"
-    - name: GENESIS_ADMISSION_AUD
-      value: "permesi"
 
   extraVolumes:
     - name: db-ca

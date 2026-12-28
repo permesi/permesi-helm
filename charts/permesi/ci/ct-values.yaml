@@ -3,3 +3,9 @@ replicaCount: 0
 smtp:
   host: mail.example.test
   from: signup@example.test
+admission:
+  issuer: https://genesis.example.test
+auth:
+  oidcIssuer: https://auth.example.test
+  frontendBaseUrl: https://example.test
+  opaqueServerId: auth.example.test

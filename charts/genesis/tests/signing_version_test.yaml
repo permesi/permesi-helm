@@ -4,6 +4,8 @@ release:
 templates:
   - deployment.yaml
 # No published-values baseline: the chart defaults carry no signing version.
+set:
+  admission.issuer: https://genesis.example.test
 tests:
   - it: requires an explicit admission signing version
     asserts:

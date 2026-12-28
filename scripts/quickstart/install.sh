@@ -303,9 +303,9 @@ EOF
     if [[ "$svc" == genesis ]]; then
       cat >> "${VALUES_TMP}/${svc}.yaml" <<'EOF'
 admissionSigningVersion: 1
-extraEnv:
-  - {name: GENESIS_ADMISSION_ISS, value: "https://genesis.localhost:9443"}
-  - {name: GENESIS_ADMISSION_AUD, value: "permesi"}
+admission:
+  issuer: "https://genesis.localhost:9443"
+  audience: "permesi"
 EOF
     else
       cat >> "${VALUES_TMP}/${svc}.yaml" <<EOF
@@ -313,6 +313,7 @@ admission:
   issuer: "https://genesis.localhost:9443"
   audience: "permesi"
 auth:
+  oidcIssuer: "https://api.localhost:8443"
   frontendBaseUrl: "https://localhost:7443"
   corsAllowedOrigins: "https://localhost:7443"
   opaqueServerId: "api.localhost"

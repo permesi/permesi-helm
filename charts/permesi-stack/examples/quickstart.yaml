@@ -73,6 +73,7 @@ permesi:
     ca:
       existingConfigMap: permesi-quickstart-public-ca
   auth:
+    oidcIssuer: https://api.localhost:8443
     frontendBaseUrl: https://localhost:7443
     corsAllowedOrigins: https://localhost:7443
     opaqueServerId: api.localhost
@@ -110,9 +111,9 @@ genesis:
         role: genesis-runtime
         commonName: permesi-genesis.permesi-quickstart.svc.cluster.local
         dnsNames: [permesi-genesis, permesi-genesis.permesi-quickstart, permesi-genesis.permesi-quickstart.svc, permesi-genesis.permesi-quickstart.svc.cluster.local, genesis.localhost]
-  extraEnv:
-    - {name: GENESIS_ADMISSION_ISS, value: "https://genesis.localhost:9443"}
-    - {name: GENESIS_ADMISSION_AUD, value: permesi}
+  admission:
+    issuer: https://genesis.localhost:9443
+    audience: permesi
 
 web:
   enabled: true

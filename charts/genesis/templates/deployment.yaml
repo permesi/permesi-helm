@@ -153,8 +153,19 @@ spec:
               # A value missing from an upgrade with --reuse-values renders as false, not empty.
               value: {{ .Values.database.allowUnverifiedTls | default false | quote }}
 
+            - name: GENESIS_ADMISSION_ISS
+              value: {{ .Values.admission.issuer | quote }}
+            {{- with .Values.admission.audience }}
+            - name: GENESIS_ADMISSION_AUD
+              value: {{ . | quote }}
+            {{- end }}
+
             - name: GENESIS_OPENBAO_URL
               value: {{ .Values.openbao.url | quote }}
+            {{- with .Values.openbao.namespace }}
+            - name: GENESIS_OPENBAO_NAMESPACE
+              value: {{ . | quote }}
+            {{- end }}
             - name: GENESIS_OPENBAO_ALLOW_INSECURE_HTTP
               value: {{ .Values.openbao.allowInsecureHttp | default false | quote }}
             {{- if ne .Values.openbao.authMethod "auto" }}

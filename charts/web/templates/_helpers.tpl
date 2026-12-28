@@ -61,22 +61,25 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
 {{- define "web.validateValues" -}}
+{{- if and .Values.ingress.enabled (not .Values.ingress.hosts) -}}
+{{- fail "web: ingress.enabled requires ingress.hosts" -}}
+{{- end -}}
 {{- if eq (default "" .Values.runtimeConfig.key) "" -}}
 {{- fail "web: runtimeConfig.key must not be empty" -}}
 {{- end -}}
 {{- $cfg := .Values.runtimeConfig -}}
-{{- if and (not $cfg.existingConfigMap) (not $cfg.allowBuildDefaults) -}}
+{{- if not $cfg.existingConfigMap -}}
 {{- if not (trim (default "" $cfg.apiBaseUrl)) -}}
-{{- fail "web: runtimeConfig.apiBaseUrl must not be empty (set runtimeConfig.allowBuildDefaults=true to fall back to image-baked endpoints)" -}}
+{{- fail "web: runtimeConfig.apiBaseUrl must not be empty" -}}
 {{- end -}}
 {{- if not (trim (default "" $cfg.tokenBaseUrl)) -}}
-{{- fail "web: runtimeConfig.tokenBaseUrl must not be empty (set runtimeConfig.allowBuildDefaults=true to fall back to image-baked endpoints)" -}}
+{{- fail "web: runtimeConfig.tokenBaseUrl must not be empty" -}}
 {{- end -}}
 {{- if not (trim (default "" $cfg.clientId)) -}}
-{{- fail "web: runtimeConfig.clientId must not be empty (set runtimeConfig.allowBuildDefaults=true to fall back to image-baked endpoints)" -}}
+{{- fail "web: runtimeConfig.clientId must not be empty" -}}
 {{- end -}}
 {{- if not (trim (default "" $cfg.opaqueServerId)) -}}
-{{- fail "web: runtimeConfig.opaqueServerId must not be empty (set runtimeConfig.allowBuildDefaults=true to fall back to image-baked endpoints)" -}}
+{{- fail "web: runtimeConfig.opaqueServerId must not be empty" -}}
 {{- end -}}
 {{- end -}}
 {{- if and .Values.autoscaling.enabled (gt (int .Values.autoscaling.minReplicas) (int .Values.autoscaling.maxReplicas)) -}}

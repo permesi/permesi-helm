@@ -150,9 +150,9 @@ for chart in permesi genesis; do
     # Genesis requires the activated admission signing version on every render.
     extra=()
     if [[ "$chart" == genesis ]]; then
-        extra=(--set admissionSigningVersion=1)
+        extra=(-f charts/genesis/ci/ct-values.yaml)
     else
-        extra=(--set smtp.host=mail.example.test,smtp.from=signup@example.test)
+        extra=(-f charts/permesi/ci/ct-values.yaml)
     fi
     helm install "$chart" "charts/$chart" -n "$ns" --set replicaCount=1 "${extra[@]}" --timeout 5m >/dev/null \
         || die_check "install ${chart} chart under Restricted PSA"

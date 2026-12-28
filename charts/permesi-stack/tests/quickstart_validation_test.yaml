@@ -96,17 +96,13 @@ tests:
           errorPattern: DSN must use bootstrap PostgreSQL/database
   - it: rejects a different issuer minted by Genesis
     set:
-      genesis.extraEnv:
-        - {name: GENESIS_ADMISSION_ISS, value: "https://wrong.localhost:9443"}
-        - {name: GENESIS_ADMISSION_AUD, value: permesi}
+      genesis.admission.issuer: https://wrong.localhost:9443
     asserts:
       - failedTemplate:
           errorPattern: Genesis issuer/audience must match Permesi admission
   - it: rejects a different audience minted by Genesis
     set:
-      genesis.extraEnv:
-        - {name: GENESIS_ADMISSION_ISS, value: "https://genesis.localhost:9443"}
-        - {name: GENESIS_ADMISSION_AUD, value: wrong-audience}
+      genesis.admission.audience: wrong-audience
     asserts:
       - failedTemplate:
           errorPattern: Genesis issuer/audience must match Permesi admission

@@ -49,17 +49,11 @@ runtimeConfig:
   # the browser (WASM) uses to reach the API and Genesis. They must be
   # reachable from the user's browser, not cluster-local DNS names, and must
   # match the provisioned Genesis client and backend OPAQUE server ID.
-  # All four values are REQUIRED when the chart manages the ConfigMap unless
-  # allowBuildDefaults is true.
+  # All four values are REQUIRED when the chart manages the ConfigMap.
   apiBaseUrl: ""
   tokenBaseUrl: ""
   clientId: ""
   opaqueServerId: ""
-  # Escape hatch that restores the old behavior of falling back to the
-  # image-baked endpoints when the four runtime values above are left blank.
-  # NOT recommended for production: it may silently contact the wrong
-  # environment.
-  allowBuildDefaults: false
 
 service:
   type: ClusterIP
@@ -70,11 +64,10 @@ ingress:
   enabled: false
   className: ""
   annotations: {}
-  hosts:
-    - host: permesi.local
-      paths:
-        - path: /
-          pathType: Prefix
+  # Required when enabled, for example:
+  #   - host: example.com
+  #     paths: [{path: /, pathType: Prefix}]
+  hosts: []
   tls: []
 
 resources:

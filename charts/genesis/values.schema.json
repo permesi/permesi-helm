@@ -4,6 +4,19 @@
   "additionalProperties": true,
   "properties": {
     "admissionSigningVersion": {"type": "integer", "minimum": 1, "maximum": 4294967295},
+    "admission": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "issuer": {
+          "type": "string",
+          "pattern": "^$|^https://"
+        },
+        "audience": {
+          "type": "string"
+        }
+      }
+    },
     "replicaCount": {
       "type": "integer",
       "minimum": 0
@@ -114,6 +127,10 @@
         },
         "allowInsecureHttp": {
           "type": "boolean"
+        },
+        "namespace": {
+          "type": "string",
+          "pattern": "^$|^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$"
         },
         "authMethod": {
           "type": "string",

@@ -13,8 +13,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 PROFILE = ROOT / "docs/examples/openbao-shared.yaml"
 APPROLE = ROOT / "docs/examples/openbao-approle.yaml"
-# scripts/openbao-agent-secret-id-issuer.py at application tag 0.6.5.
-DELIVERY_HELPER_SHA256 = "92279224f83cca27349c68c1e1ea6ec396200d74efc24ad2b0e1bbbf2693b270"
+# scripts/openbao-agent-secret-id-issuer.py at application release 0.7.0.
+DELIVERY_HELPER_SHA256 = "eb50f270cbc7c6b417ee952b61003b136e620987107890941dbbb077ca2cc159"
 
 
 class ChartContracts(unittest.TestCase):

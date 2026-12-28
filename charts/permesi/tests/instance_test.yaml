@@ -1,0 +1,146 @@
+suite: permesi instance
+release:
+  name: permesi
+  namespace: permesi
+templates:
+  - deployment.yaml
+  - configmap-openbao-agent.yaml
+values:
+  - published-values.yaml
+tests:
+  - it: refuses to render without admission.issuer
+    template: deployment.yaml
+    set:
+      admission.issuer: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "permesi: admission[.]issuer is required"
+
+  - it: refuses to render without auth.oidcIssuer
+    template: deployment.yaml
+    set:
+      auth.oidcIssuer: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "permesi: auth[.]oidcIssuer is required"
+
+  - it: refuses to render without auth.frontendBaseUrl
+    template: deployment.yaml
+    set:
+      auth.frontendBaseUrl: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "permesi: auth[.]frontendBaseUrl is required"
+
+  - it: refuses to render without auth.opaqueServerId
+    template: deployment.yaml
+    set:
+      auth.opaqueServerId: ""
+    asserts:
+      - failedTemplate:
+          errorPattern: "permesi: auth[.]opaqueServerId is required"
+
+  - it: refuses an instance name in extraEnv
+    template: deployment.yaml
+    set:
+      extraEnv:
+        - name: PERMESI_OIDC_ISSUER
+          value: https://other.example.test
+    asserts:
+      - failedTemplate:
+          errorPattern: use the auth values
+
+  - it: refuses an ingress without hosts
+    template: deployment.yaml
+    set:
+      ingress.enabled: true
+    asserts:
+      - failedTemplate:
+          errorPattern: ingress.enabled requires ingress.hosts
+
+  - it: sends no namespace by default
+    template: deployment.yaml
+    asserts:
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          any: true
+          content:
+            name: PERMESI_OPENBAO_NAMESPACE
+
+  - it: refuses a namespace for a direct login
+    template: deployment.yaml
+    set:
+      openbao.url: https://openbao.example.test:8200
+      openbao.roleId.value: role
+      openbao.secretId.existingSecret: secret
+      openbao.namespace: shop
+    asserts:
+      - failedTemplate:
+          errorPattern: openbao.namespace requires an OpenBao Agent socket
+
+  - it: refuses a namespace that is none
+    template: deployment.yaml
+    set:
+      openbao.namespace: shop/../other
+    asserts:
+      - failedTemplate:
+          errorPattern: namespace
+
+  - it: uses the namespace in the service, the probe and the delivery helper
+    template: deployment.yaml
+    capabilities:
+      majorVersion: 1
+      minorVersion: 32
+    values:
+      - agent_approle_values.yaml
+    set:
+      openbao.namespace: shop
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PERMESI_OPENBAO_NAMESPACE
+            value: shop
+      - contains:
+          path: spec.template.spec.initContainers[1].args
+          content: --namespace=shop
+      - matchRegex:
+          path: spec.template.spec.initContainers[2].startupProbe.exec.command[2]
+          pattern: "bao token lookup -namespace=shop "
+
+  - it: logs both Agents in to the namespace
+    capabilities:
+      majorVersion: 1
+      minorVersion: 32
+    template: configmap-openbao-agent.yaml
+    values:
+      - agent_approle_values.yaml
+    set:
+      openbao.namespace: shop
+    asserts:
+      - matchRegex:
+          path: data["agent.hcl"]
+          pattern: 'method "approle" \{\s+namespace\s+= "shop"'
+      - matchRegex:
+          path: data["issuer-agent.hcl"]
+          pattern: 'method "approle" \{\s+namespace\s+= "shop"'
+
+  - it: logs in to the namespace with Kubernetes
+    capabilities:
+      majorVersion: 1
+      minorVersion: 32
+    template: configmap-openbao-agent.yaml
+    values:
+      - agent_approle_values.yaml
+    set:
+      openbao.namespace: shop
+      openbao.agent.auth:
+        method: kubernetes
+        role: permesi-agent
+        approle:
+          roleId: {existingSecret: "", key: role_id}
+          issuer: {roleId: {existingConfigMap: "", key: role_id}}
+    asserts:
+      - matchRegex:
+          path: data["agent.hcl"]
+          pattern: 'method "kubernetes" \{\s+namespace\s+= "shop"'

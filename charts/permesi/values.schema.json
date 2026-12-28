@@ -108,7 +108,8 @@
       "additionalProperties": false,
       "properties": {
         "issuer": {
-          "type": "string"
+          "type": "string",
+          "pattern": "^$|^https://"
         },
         "audience": {
           "type": "string"
@@ -125,6 +126,10 @@
         },
         "allowInsecureHttp": {
           "type": "boolean"
+        },
+        "namespace": {
+          "type": "string",
+          "pattern": "^$|^[A-Za-z0-9_-]+(/[A-Za-z0-9_-]+)*$"
         },
         "authMethod": {
           "type": "string",
@@ -450,9 +455,13 @@
       "type": "object",
       "additionalProperties": false,
       "properties": {
+        "oidcIssuer": {
+          "type": "string",
+          "pattern": "^$|^https://[^/?#]+$"
+        },
         "frontendBaseUrl": {
           "type": "string",
-          "pattern": "^https://"
+          "pattern": "^$|^https://"
         },
         "corsAllowedOrigins": {
           "type": "string",

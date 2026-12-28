@@ -55,6 +55,7 @@ permesi:
         renewalThreshold: 0.8
 
   auth:
+    oidcIssuer: https://auth.permesi.example.com
     frontendBaseUrl: https://console.permesi.example.com
     corsAllowedOrigins: https://console.permesi.example.com
     opaqueServerId: auth.permesi.example.com
@@ -67,8 +68,6 @@ permesi:
     credentialSource: openbao
 
   extraEnv:
-    - name: PERMESI_OIDC_ISSUER
-      value: "https://auth.permesi.example.com"
 
   extraVolumes:
     - name: db-ca
@@ -166,9 +165,21 @@ permesi:
         ports:
           - port: 465
             protocol: TCP
+      # Sign-in providers, the human check and S3 (docs/operations.md, section 7)
+      # - to:
+      #     - ipBlock:
+      #         cidr: 0.0.0.0/0
+      #         except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      #   ports:
+      #     - port: 443
+      #       protocol: TCP
 
 genesis:
   admissionSigningVersion: 1
+  # Must match permesi.admission exactly.
+  admission:
+    issuer: https://genesis.permesi.example.com
+    audience: permesi
   enabled: true
 
   replicaCount: 2
@@ -212,11 +223,6 @@ genesis:
         renewalThreshold: 0.8
 
   extraEnv:
-    # Must match permesi.admission.issuer / audience exactly (split trust).
-    - name: GENESIS_ADMISSION_ISS
-      value: "https://genesis.permesi.example.com"
-    - name: GENESIS_ADMISSION_AUD
-      value: "permesi"
 
   extraVolumes:
     - name: db-ca

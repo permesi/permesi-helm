@@ -598,10 +598,7 @@ binary that exposes the new protocol routes. Reapplication preserves client
 configuration, grants, and data. Helm rollback does **not** roll back schema or
 data. Never run `reset_all.sql` outside dev/test.
 
-Permesi 0.7.0 is an exception: it needs a new, empty Permesi database, and its SQL refuses one of 0.6.
-Accounts and OAuth clients are not taken over. Remove `PERMESI_OAUTH_AUDIENCE` from `extraEnv` as well, or
-the pods do not start. The steps are in Permesi's `SETUP.md` under "Moving from 0.6 to 0.7.0". Genesis keeps
-its database.
+Permesi 0.7.0 starts from a new, empty database; its SQL refuses an older one.
 
 ### 2.5 PostgreSQL TLS
 
@@ -1465,14 +1462,27 @@ issuer token can create SecretIDs for its own service until its 24-hour cap.
 - Genesis Service is `<release>-genesis.<namespace>.svc.cluster.local:8080`
   (e.g. `permesi-genesis.permesi.svc.cluster.local`); the Genesis PKI SAN must
   cover that DNS name.
-- `permesi.admission.issuer`/`audience` must equal
-  `GENESIS_ADMISSION_ISS`/`GENESIS_ADMISSION_AUD` on the Genesis side, or every
-  admission token fails verification.
+- `permesi.admission.issuer`/`audience` must equal `genesis.admission.issuer`/`audience`,
+  or every admission token fails verification. The issuer is the public origin of Genesis
+  and has no default.
 - Permesi verifies admission tokens offline against the public keys in the core
   OpenBao authority record (§3.8); it does not call Genesis, so there is no
   admission CA and no Permesi→Genesis network path.
 
 ### 5.2 Frontend URLs, CORS, OPAQUE ID
+
+The names of an instance have no default, and the charts refuse to render without them:
+
+```yaml
+permesi:
+  auth:
+    oidcIssuer: https://auth.permesi.example.com
+    frontendBaseUrl: https://permesi.example.com
+    opaqueServerId: auth.permesi.example.com
+```
+
+Choose `oidcIssuer` and `opaqueServerId` for good. Every application gets its token audience
+below the issuer, and the OPAQUE ID is part of every password registration.
 
 `web.runtimeConfig` are browser-side values, not cluster DNS:
 
@@ -1507,6 +1517,31 @@ web:
 - Configure `permesi.smtp.host`, `port`, `from` and `tls` for your relay. Before startup, provision the OpenBao `email-outbox` key ring and grant Permesi read access. For authenticated submission, set `credentialSource: openbao` and provision the `smtp` login record. The [Permesi chart](../charts/permesi/README.md#smtp-and-authentication-email) documents required inputs and rotation.
 
 ---
+
+### 5.4 Several instances on one PostgreSQL and one OpenBao
+
+Prepare the databases, the OpenBao namespace and its secrets with the application's
+`docs/second-instance.md`. Then install the instance as a Helm release of its own, in a
+Kubernetes namespace of its own, with its own host names and:
+
+```yaml
+permesi:
+  database: {dsn: {existingSecret: permesi-db}}  # …/shop_permesi
+  openbao:
+    namespace: shop
+genesis:
+  database: {dsn: {existingSecret: genesis-db}}  # …/shop_genesis
+  openbao:
+    namespace: shop
+```
+
+`openbao.namespace` applies to the logins of the Agent, its startup probe and the delivery
+helper, and to the requests of the service. It needs the Agent: a direct login over TCP has
+no namespace support. For Kubernetes auth, create the auth mount and the roles inside the
+OpenBao namespace. For AppRole, run the bootstrap script with `BAO_NAMESPACE=shop`.
+
+`just test-k8s instances` installs two instances this way, signs in to both and checks that
+neither reaches the databases, keys or secrets of the other.
 
 ## 6. Install, trusted HTTPS checks, admission smoke, edge
 
@@ -1682,7 +1717,7 @@ production-safe.
 | Chart render fails in Agent mode on an old cluster | `openbao.agent.enabled=true` needs Kubernetes ≥ 1.29 with `SidecarContainers`; disable Agent or upgrade the cluster |
 | Pod stuck `PodInitializing`, Agent startup probe failing | OpenBao unreachable, wrong `openbao.agent.address`/CA, Kubernetes role/SA/namespace/audience mismatch, or PKI role denies the CN/SAN; check Agent logs (no secrets) and `bao token lookup` from the Agent |
 | Backend crash-loops with DB auth failure | DSN placeholder username/password or DB role misconfigured; check `/v1/database/creds/{permesi,genesis}` issuance from OpenBao |
-| Admission tokens rejected | `admission.issuer`/`audience` vs `GENESIS_ADMISSION_ISS`/`AUD` mismatch, or `genesis.admissionSigningVersion` not published (or withdrawn) in the core admission authority |
+| Admission tokens rejected | `permesi.admission` and `genesis.admission` differ, or `genesis.admissionSigningVersion` not published (or withdrawn) in the core admission authority |
 | Leaf cert not reloading | Bundle mounted via `subPath` (pins old file); use directory mount |
 | `check.sql` fails | pg_cron not installed or scheduled jobs not registered |
 | AppRole login 404 | `openbao.url` names a path that is not the AppRole login (use the origin or `/v1/auth/approle/login`), or the AppRole mount differs |

@@ -206,6 +206,12 @@ permesi:
   admission:
     issuer: https://genesis.permesi.example.com
     audience: permesi
+  # The names of this instance. Permesi refuses to start with another issuer while
+  # applications exist, and another OPAQUE ID invalidates every password.
+  auth:
+    oidcIssuer: https://auth.permesi.example.com
+    frontendBaseUrl: https://permesi.example.com
+    opaqueServerId: auth.permesi.example.com
   openbao:
     url: https://openbao.example.com:8200/v1/auth/approle/login
     roleId:
@@ -233,11 +239,6 @@ available through `extraEnv`. Production-relevant examples:
 
 ```yaml
 extraEnv:
-  # OIDC authority. Every application gets its own token audience below it, so don't
-  # change it later: Permesi refuses to start while applications of another issuer exist.
-  - name: PERMESI_OIDC_ISSUER
-    value: "https://permesi.example.com"
-
   # Trusted reverse-proxy CIDRs. Never use 0.0.0.0/0: list only the ingress
   # peers that are allowed to overwrite client-IP headers. Behind an ingress this is
   # needed before opening sign-up: without it all visitors count as one client and
@@ -268,7 +269,12 @@ The chart enforces these invariants at render time:
   the same Secret when OpenBao ESO is active.
 - The application image (and, when enabled, the OpenBao Agent image) must be
   pinned by digest.
+- `admission.issuer`, `auth.oidcIssuer`, `auth.frontendBaseUrl` and
+  `auth.opaqueServerId` are required.
+- `openbao.namespace` requires an OpenBao Agent socket as `openbao.url`.
+- `ingress.enabled` requires `ingress.hosts`.
 - `extraEnv` must not set `PERMESI_OPENBAO_*`, `GENESIS_OPENBAO_*`,
-  `PERMESI_ADMISSION_ISS` or `PERMESI_ADMISSION_AUD`; use the chart values
+  `PERMESI_ADMISSION_ISS`, `PERMESI_ADMISSION_AUD`, `PERMESI_OIDC_ISSUER`,
+  `PERMESI_FRONTEND_BASE_URL` or `PERMESI_OPAQUE_SERVER_ID`; use the chart values
   instead. `PERMESI_ADMISSION_REFRESH_SECONDS` and
   `PERMESI_ADMISSION_MAX_AGE_SECONDS` may be tuned there.

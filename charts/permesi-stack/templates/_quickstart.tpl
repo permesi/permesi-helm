@@ -80,7 +80,7 @@
 {{- end -}}
 {{- end -}}
 {{- if eq $name "genesis" -}}
-{{- if or (ne (get $env "GENESIS_ADMISSION_ISS") $.Values.permesi.admission.issuer) (ne (get $env "GENESIS_ADMISSION_AUD") $.Values.permesi.admission.audience) -}}
+{{- if or (ne $v.admission.issuer $.Values.permesi.admission.issuer) (ne $v.admission.audience $.Values.permesi.admission.audience) -}}
 {{- fail "permesi-stack: quickstart Genesis issuer/audience must match Permesi admission" -}}
 {{- end -}}
 {{- else -}}

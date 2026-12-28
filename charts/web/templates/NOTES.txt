@@ -1,6 +1,6 @@
 Web UI has been deployed as {{ include "web.fullname" . }}.
 
-Runtime overrides are served from /config.js using:
+The settings of this instance are served from /config.js using:
 - runtimeConfig.apiBaseUrl
 - runtimeConfig.tokenBaseUrl
 - runtimeConfig.clientId
@@ -14,8 +14,4 @@ cluster-local Service DNS names.
 This chart is mounting the external ConfigMap "{{ .Values.runtimeConfig.existingConfigMap }}".
 After changing that ConfigMap, roll the pods manually:
   kubectl rollout restart deployment/{{ include "web.fullname" . }}
-{{- else if .Values.runtimeConfig.allowBuildDefaults }}
-WARNING: runtimeConfig.allowBuildDefaults is true, so the runtime values may be
-blank and the browser will fall back to the image-baked endpoints. This is not
-recommended for production.
 {{- end }}

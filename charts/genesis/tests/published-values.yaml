@@ -1,3 +1,5 @@
 # Baseline for chart tests: the published defaults (OpenBao, pinned images) plus
 # the signing version every render requires. No containers are launched.
 admissionSigningVersion: 1
+admission:
+  issuer: https://genesis.example.test

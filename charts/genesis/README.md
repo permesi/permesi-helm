@@ -115,12 +115,11 @@ credentials. No hot token swap or fallback to AppRole is implemented.
 
 ## Admission metadata
 
-Genesis signs admission tokens for Permesi. Set via `extraEnv` when you need to
-override the defaults:
+Genesis signs admission tokens for Permesi. `admission.issuer` is required: the public
+origin of this Genesis. It and `admission.audience` (default `permesi`) must match
+Permesi's `admission` values, or Permesi rejects the tokens. Set via `extraEnv` when you
+need to override the defaults:
 
-- `GENESIS_ADMISSION_ISS` (default `https://genesis.permesi.dev`) and
-  `GENESIS_ADMISSION_AUD` (default `permesi`) must match Permesi's admission
-  issuer/audience, or Permesi rejects the tokens.
 - `GENESIS_IP_HEADER` (default `CF-Connecting-IP`) and
   `GENESIS_COUNTRY_HEADER` (default `CF-IPCountry`) name the headers an edge sets.
   Both feed the token audit record. The address also decides whose share of the request
@@ -236,6 +235,8 @@ genesis:
     existingSecret: genesis-tls
     secretKey: bundle.pem
   admissionSigningVersion: 1
+  admission:
+    issuer: https://genesis.permesi.example.com
   openbao:
     url: https://openbao.example.com:8200
     roleId:
@@ -260,7 +261,11 @@ The chart enforces these invariants at render time:
 - When OpenBao ESO is active, `openbao.roleId.existingSecret` and
   `openbao.secretId.existingSecret` must reference the same Secret.
 - `admissionSigningVersion` must be set to a positive integer.
+- `admission.issuer` is required.
+- `openbao.namespace` requires an OpenBao Agent socket as `openbao.url`.
+- `ingress.enabled` requires `ingress.hosts`.
 - The application image (and, when enabled, the OpenBao Agent image) must be
   pinned by digest.
 - `extraEnv` must not set `PERMESI_OPENBAO_*`, `GENESIS_OPENBAO_*`,
-  `GENESIS_ADMISSION_SIGNING_VERSION` or `GENESIS_TRANSIT_MOUNT`; use the chart values.
+  `GENESIS_ADMISSION_SIGNING_VERSION`, `GENESIS_ADMISSION_ISS`, `GENESIS_ADMISSION_AUD`
+  or `GENESIS_TRANSIT_MOUNT`; use the chart values.

@@ -219,7 +219,7 @@ full native-auth supervisor/DB recovery is not claimed by the Agent quickstart.
   `scripts/admission-authority`.
 - The issuer and audience must match on **both** sides:
   `permesi.admission.issuer`/`audience` (verifier) must equal
-  `GENESIS_ADMISSION_ISS`/`GENESIS_ADMISSION_AUD` (signer). A mismatch fails
+  `genesis.admission.issuer`/`audience` (signer). A mismatch fails
   verification for every token.
 - Do not confuse Permesi's `/jwks.json` and
   `/.well-known/openid-configuration` (its OIDC authority, signed by the separate
@@ -271,9 +271,22 @@ Enabling `networkPolicy` sets `policyTypes: [Ingress, Egress]` and renders empty
 `ingress`/`egress` lists when no rules are supplied — i.e. **deny-all** semantics.
 Turning policy on without allow-lists will cut off all traffic. The example lists
 the required flows: DNS, PostgreSQL, OpenBao, SMTP and the ingress controller
-namespace; Permesi does not call Genesis. Permesi also needs HTTPS to
-`oauth2.googleapis.com` when people may sign in with Google, and to
-`challenges.cloudflare.com` for the optional human check. Web pods need only DNS egress (the browser, not
+namespace; Permesi does not call Genesis. Permesi also needs HTTPS (port 443) for what you turn on:
+
+| Feature | Hosts |
+|---|---|
+| Sign in with Google | `oauth2.googleapis.com` |
+| Sign in with Microsoft | `login.microsoftonline.com` |
+| Sign in with GitHub | `github.com`, `api.github.com` |
+| Sign in with GitLab | `gitlab.com` |
+| Sign in with Discord | `discord.com` |
+| Sign in with another Permesi | the host of its issuer |
+| Human check at sign-up | `challenges.cloudflare.com` |
+| Profile images | the S3 endpoint |
+
+A NetworkPolicy knows addresses, not host names, and these addresses change. Either allow
+port 443 to public addresses, as the example shows in a comment, or use an egress proxy or
+a policy engine that understands host names. Web pods need only DNS egress (the browser, not
 nginx, calls the backends). Adjust namespace labels and `ipBlock` CIDRs to your
 environment.
 

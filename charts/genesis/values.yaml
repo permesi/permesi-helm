@@ -70,12 +70,21 @@ tls:
 # admission authority. Genesis signs only with this version.
 # admissionSigningVersion: 1
 
+# Claims of the admission tokens. Permesi needs the same values.
+admission:
+  # Required: the public origin of this Genesis, such as https://genesis.example.com.
+  issuer: ""
+  audience: permesi
+
 openbao:
   url: /var/run/secrets/openbao/agent.sock
   # The service refuses a plain http:// URL to a host that is not loopback. Set
   # this only for a development cluster whose OpenBao has no TLS; tokens and
   # secrets then cross the network in clear text. The Agent socket needs nothing.
   allowInsecureHttp: false
+  # OpenBao namespace of a named instance. It is used for the Agent's login and for the
+  # service's requests, so openbao.url must be an Agent socket. Empty: the root namespace.
+  namespace: ""
   # auto: a Unix socket uses the OpenBao Agent, an http(s) URL uses AppRole.
   # kubernetes: native Kubernetes auth with a projected service-account token.
   authMethod: auto
@@ -198,11 +207,10 @@ ingress:
   enabled: false
   className: ""
   annotations: {}
-  hosts:
-    - host: genesis.local
-      paths:
-        - path: /
-          pathType: Prefix
+  # Required when enabled, for example:
+  #   - host: genesis.example.com
+  #     paths: [{path: /, pathType: Prefix}]
+  hosts: []
   tls: []
 
 resources:

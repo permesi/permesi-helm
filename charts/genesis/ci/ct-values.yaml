@@ -1,3 +1,5 @@
 replicaCount: 0
 # Required for every render; the operator publishes this version to the admission authority.
 admissionSigningVersion: 1
+admission:
+  issuer: https://genesis.example.test

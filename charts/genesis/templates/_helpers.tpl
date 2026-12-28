@@ -151,6 +151,16 @@ false
 
 {{- define "genesis.validateValues" -}}
 {{- include "genesis.validateOpenbaoAuth" . -}}
+{{- /* Each names this instance, so none has a default. */ -}}
+{{- if not .Values.admission.issuer -}}
+{{- fail "genesis: admission.issuer is required" -}}
+{{- end -}}
+{{- if and .Values.openbao.namespace (eq (include "genesis.openbaoIsTcp" .) "true") -}}
+{{- fail "genesis: openbao.namespace requires an OpenBao Agent socket as openbao.url" -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled (not .Values.ingress.hosts) -}}
+{{- fail "genesis: ingress.enabled requires ingress.hosts" -}}
+{{- end -}}
 {{- $socketMode := ne (default "" .Values.config.socketPath) "" -}}
 {{- if and $socketMode .Values.service.enabled -}}
 {{- fail "genesis: service.enabled must be false when config.socketPath is set" -}}
@@ -167,7 +177,7 @@ false
 {{- end -}}
 {{- range $e := .Values.extraEnv -}}
 {{- $name := toString $e.name -}}
-{{- if or (hasPrefix "PERMESI_OPENBAO_" $name) (hasPrefix "GENESIS_OPENBAO_" $name) (has $name (list "GENESIS_ADMISSION_SIGNING_VERSION" "GENESIS_TRANSIT_MOUNT")) -}}
+{{- if or (hasPrefix "PERMESI_OPENBAO_" $name) (hasPrefix "GENESIS_OPENBAO_" $name) (has $name (list "GENESIS_ADMISSION_SIGNING_VERSION" "GENESIS_TRANSIT_MOUNT" "GENESIS_ADMISSION_ISS" "GENESIS_ADMISSION_AUD")) -}}
 {{- fail "Use managed values for OpenBao and admission trust" -}}
 {{- end -}}
 {{- /* A later duplicate in the env list would win over the value the chart renders. */ -}}

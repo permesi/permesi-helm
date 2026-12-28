@@ -116,6 +116,25 @@ false
 
 {{- define "permesi.validateValues" -}}
 {{- include "permesi.validateOpenbaoAuth" . -}}
+{{- /* Each names this instance, so none has a default. */ -}}
+{{- if not .Values.admission.issuer -}}
+{{- fail "permesi: admission.issuer is required" -}}
+{{- end -}}
+{{- if not .Values.auth.oidcIssuer -}}
+{{- fail "permesi: auth.oidcIssuer is required" -}}
+{{- end -}}
+{{- if not .Values.auth.frontendBaseUrl -}}
+{{- fail "permesi: auth.frontendBaseUrl is required" -}}
+{{- end -}}
+{{- if not .Values.auth.opaqueServerId -}}
+{{- fail "permesi: auth.opaqueServerId is required" -}}
+{{- end -}}
+{{- if and .Values.openbao.namespace (eq (include "permesi.openbaoIsTcp" .) "true") -}}
+{{- fail "permesi: openbao.namespace requires an OpenBao Agent socket as openbao.url" -}}
+{{- end -}}
+{{- if and .Values.ingress.enabled (not .Values.ingress.hosts) -}}
+{{- fail "permesi: ingress.enabled requires ingress.hosts" -}}
+{{- end -}}
 {{- $socketMode := ne (default "" .Values.config.socketPath) "" -}}
 {{- $openbaoEso := and .Values.externalSecret.enabled (ne (dig "externalSecret" "remoteKey" "" .Values.openbao) "") -}}
 {{- $dsnEso := and .Values.externalSecret.enabled (ne (dig "externalSecret" "remoteKey" "" .Values.database.dsn) "") -}}
@@ -178,6 +197,9 @@ false
 {{- /* Managed names only: PERMESI_ADMISSION_REFRESH_SECONDS and _MAX_AGE_SECONDS stay tunable here. */ -}}
 {{- if or (hasPrefix "PERMESI_OPENBAO_" $name) (hasPrefix "GENESIS_OPENBAO_" $name) (has $name (list "PERMESI_ADMISSION_ISS" "PERMESI_ADMISSION_AUD")) -}}
 {{- fail "Use managed values for OpenBao and admission trust" -}}
+{{- end -}}
+{{- if has $name (list "PERMESI_OIDC_ISSUER" "PERMESI_FRONTEND_BASE_URL" "PERMESI_OPAQUE_SERVER_ID") -}}
+{{- fail "permesi: use the auth values, not extraEnv, for the names of this instance" -}}
 {{- end -}}
 {{- /* A later duplicate in the env list would win over the value the chart renders. */ -}}
 {{- if eq $name "PERMESI_DB_ALLOW_UNVERIFIED_TLS" -}}

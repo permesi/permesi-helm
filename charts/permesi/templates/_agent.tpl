@@ -37,9 +37,12 @@ vault {
 
 auto_auth {
 {{- if include "permesi.agentApprole" . }}
-  {{ include "permesi.approleMethodHCL" (dict "role" "permesi-agent" "roleIdFile" "/var/run/secrets/openbao-approle/role-id" "secretIdFile" "/var/run/openbao-secret-id/wrapped") }}
+  {{ include "permesi.approleMethodHCL" (dict "namespace" .Values.openbao.namespace "role" "permesi-agent" "roleIdFile" "/var/run/secrets/openbao-approle/role-id" "secretIdFile" "/var/run/openbao-secret-id/wrapped") }}
 {{- else }}
   method "kubernetes" {
+{{- with .Values.openbao.namespace }}
+    namespace  = {{ . | quote }}
+{{- end }}
     mount_path = {{ printf "auth/%s" .Values.openbao.agent.auth.mount | quote }}
     config = {
       role       = {{ .Values.openbao.agent.auth.role | quote }}
@@ -100,5 +103,5 @@ template_config {
 {{- end -}}
 
 {{- define "permesi.agentProbeCommand" -}}
-bao token lookup -address="unix://{{ include "permesi.agentSocketPath" . }}" >/dev/null 2>&1{{ if not (default "" .Values.config.socketPath) }} && test -s {{ .Values.tls.pemBundlePath | quote }}{{ end }}
+bao token lookup{{ with .Values.openbao.namespace }} -namespace={{ . }}{{ end }} -address="unix://{{ include "permesi.agentSocketPath" . }}" >/dev/null 2>&1{{ if not (default "" .Values.config.socketPath) }} && test -s {{ .Values.tls.pemBundlePath | quote }}{{ end }}
 {{- end -}}

@@ -283,6 +283,7 @@ namespace; Permesi does not call Genesis. Permesi also needs HTTPS (port 443) fo
 | Sign in with another Permesi | the host of its issuer |
 | Human check at sign-up | `challenges.cloudflare.com` |
 | Profile images | the S3 endpoint |
+| Telling applications that access ended | the host of each client's sign-out address |
 
 A NetworkPolicy knows addresses, not host names, and these addresses change. Either allow
 port 443 to public addresses, as the example shows in a comment, or use an egress proxy or

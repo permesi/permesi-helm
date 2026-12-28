@@ -259,6 +259,7 @@ just test-k8s --keep        # keep the cluster, and print how to inspect and rem
 | `relogin` | AppRole login again at the token limit, and certificate renewal |
 | `outage` | AppRole delivery stops, then returns |
 | `cap` | The AppRole issuer reaches its token limit |
+| `instances` | Two instances share the cluster, database server and OpenBao, and neither can use anything of the other |
 
 Run one at a time: the scenarios check timing, and several clusters at once can make them
 fail.

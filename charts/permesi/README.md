@@ -233,11 +233,10 @@ available through `extraEnv`. Production-relevant examples:
 
 ```yaml
 extraEnv:
-  # OIDC authority (issuer and audience must be set as a pair)
+  # OIDC authority. Every application gets its own token audience below it, so don't
+  # change it later: Permesi refuses to start while applications of another issuer exist.
   - name: PERMESI_OIDC_ISSUER
     value: "https://permesi.example.com"
-  - name: PERMESI_OAUTH_AUDIENCE
-    value: "permesi"
 
   # Trusted reverse-proxy CIDRs. Never use 0.0.0.0/0: list only the ingress
   # peers that are allowed to overwrite client-IP headers. Behind an ingress this is

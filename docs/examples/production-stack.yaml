@@ -71,8 +71,6 @@ permesi:
   extraEnv:
     - name: PERMESI_OIDC_ISSUER
       value: "https://auth.permesi.example.com"
-    - name: PERMESI_OAUTH_AUDIENCE
-      value: "permesi-api"
     # Narrow trusted-proxy CIDRs (your ingress pods only). The edge MUST
     # overwrite X-Real-IP; never trust 0.0.0.0/0.
     - name: PERMESI_AUTH_TRUSTED_PROXIES

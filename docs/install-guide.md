@@ -596,6 +596,11 @@ binary that exposes the new protocol routes. Reapplication preserves client
 configuration, grants, and data. Helm rollback does **not** roll back schema or
 data. Never run `reset_all.sql` outside dev/test.
 
+Permesi 0.7.0 is an exception: it needs a new, empty Permesi database, and its SQL refuses one of 0.6.
+Accounts and OAuth clients are not taken over. Remove `PERMESI_OAUTH_AUDIENCE` from `extraEnv` as well, or
+the pods do not start. The steps are in Permesi's `SETUP.md` under "Moving from 0.6 to 0.7.0". Genesis keeps
+its database.
+
 ### 2.5 PostgreSQL TLS
 
 Use `sslmode=verify-full` plus a CA file mounted via `extraVolumes`/`extraVolumeMounts`

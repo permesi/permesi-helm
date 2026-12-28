@@ -69,8 +69,6 @@ permesi:
   extraEnv:
     - name: PERMESI_OIDC_ISSUER
       value: "https://auth.permesi.example.com"
-    - name: PERMESI_OAUTH_AUDIENCE
-      value: "permesi-api"
 
   extraVolumes:
     - name: db-ca

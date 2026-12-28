@@ -483,8 +483,8 @@ digests into its own KinD cluster and checks the running binaries. The distinct
 rollback trial builds a previous core revision and records its own digest. That
 revision is recorded in `scripts/ci/rollback-baseline.json`. Use a distinct
 earlier implementation that supports the database schema, sealed email payloads
-and SMTP deployment contract under test. The prototype baseline `a2e72ab`
-predates the bounded queue polling query and its index. A Helm rollback changes
+and SMTP deployment contract under test. The baseline is the
+first revision with applications instead of organizations; anything older needs another database schema. A Helm rollback changes
 the serving binary while retaining the database, key ring and signer withdrawal
 floor. `excludedCore` identifies an older image the admission policy must refuse.
 

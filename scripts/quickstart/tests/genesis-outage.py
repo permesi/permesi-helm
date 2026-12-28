@@ -151,27 +151,23 @@ def measure(kube, core, edge, binary, record, *, login_only=False):
         if login_only:
             require(True, "packaged release created a full authenticated OPAQUE session")
             return
-        org = api("/v1/orgs", "POST", data={"name": "Outage check", "slug": "outage-" + secrets.token_hex(4)},
-                  headers=browser, expect=(201,))
-        path = "/v1/orgs/" + org["slug"] + "/projects"
-        project = api(path, "POST", data={"name": "Test", "slug": "test"}, headers=browser, expect=(201,))
-        path += "/" + project["slug"] + "/envs"
-        env = api(path, "POST", data={"name": "Development", "slug": "dev", "tier": "non_production"},
-                  headers=browser, expect=(201,))
-        path += "/" + env["slug"] + "/apps"
-        app = api(path, "POST", data={"name": "Outage check"}, headers=browser, expect=(201,))
-        path += "/" + app["id"] + "/oauth/clients"
-        client = api(path, "POST", data={"name": "Outage check", "client_type": "public"}, headers=browser, expect=(201,))["client_id"]
-        path += "/" + client
-        api(path + "/redirect-uris", "PUT", data={"redirect_uris": [CALLBACK]}, headers=browser)
-        api(path + "/scopes", "PUT", data={"scopes": ["openid", "offline_access"]}, headers=browser)
+        # Only platform operators manage applications. The first one is designated with an OpenBao
+        # token in a real installation; this check is not about that, so it writes the row.
+        account = api("/v1/auth/session", headers=browser)["user_id"]
+        run(kube + ["exec", "-i", core + "-postgresql-0", "-c", "postgresql", "--", "psql", "-X", "-q", "-U", "postgres",
+                    "-d", "permesi", "-v", "ON_ERROR_STOP=1", "-v", "account=" + account],
+            input="INSERT INTO platform_operators (user_id, note) VALUES (:'account', 'outage check');")
+        client = api("/v1/applications", "POST", headers=browser, expect=(201,), data={
+            "name": "Outage check", "access": "everyone",
+            "client": {"client_type": "public", "redirect_uris": [CALLBACK], "scopes": ["openid", "offline_access"]},
+        })["client"]["client_id"]
         def code():
             verifier = secrets.token_urlsafe(40)
             state = secrets.token_urlsafe(32)
             challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip("=")
             query = urlencode(dict(client_id=client, response_type="code", redirect_uri=CALLBACK, scope="openid offline_access", prompt="consent",
                                    code_challenge=challenge, code_challenge_method="S256", state=state,
-                                   nonce=secrets.token_urlsafe(32), organization_id=org["id"]))
+                                   nonce=secrets.token_urlsafe(32)))
             page, hdr = request("/authorize?" + query, headers={"Cookie": cookie}, expect=(200, 302, 303))
             if not hdr.get("Location"):
                 fields = {k.decode(): v.decode() for k, v in re.findall(rb'<input type="hidden" name="(request_id|csrf)" value="([^"]+)">', page)}

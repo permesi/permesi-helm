@@ -15,7 +15,9 @@ Scenarios are independent and may run at the same time in separate namespaces:
   relogin   re-login at the token cap and certificate renewal
   outage    delivery stops until Agents need a login, then returns
   cap       the issuer token reaches its cap; installs through permesi-stack
-The first two use Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
+  instances two instances with their own hostnames on one PostgreSQL and one OpenBao: sign in
+            to both, and neither reaches the data, keys or secrets of the other
+The first two and the first instance use Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
 All but kubernetes and restarts shorten TTLs on their own OpenBao only.
 
 Needs kubectl, helm, bao, tofu, openssl and podman or docker on the kind host. Only
@@ -23,13 +25,17 @@ this invocation's namespace and ClusterRoleBinding are removed. Credentials are 
 """
 import argparse
 import base64
+import copy
 from concurrent.futures import ThreadPoolExecutor
+import http.client
 import json
 import os
 from pathlib import Path
 import re
 import secrets
 import shutil
+import socket
+import ssl
 import subprocess
 import tarfile
 import tempfile
@@ -76,13 +82,41 @@ class Stack:
         self.args, self.work = args, work
         self.k = ["kubectl", "--context", args.context, "-n", args.namespace]
         self.root_token = secrets.token_hex(16)
-        self.forward = None
-        self.kubernetes = args.scenario in ("kubernetes", "renewal")
+        self.forwards = []
+        self.instance = ""
+        # The services whose Agent logs in with Kubernetes auth; the others use AppRole.
+        self.kubernetes = SERVICES if args.scenario in ("kubernetes", "renewal", "instances") else ()
+        self.replicas = 2
         self.reviewer = args.namespace + "-reviewer"
         self.hosts = {service: [host] for service, host in HOSTS.items()}
+        self.names = {"issuer": "https://genesis.permesi.localhost", "oidc": "https://auth.permesi.localhost",
+                      "web": "https://permesi.localhost"}
         if self.kubernetes:
             self.hosts = {"permesi": ["auth.permesi.example.com", f"permesi.{args.namespace}.svc.cluster.local"],
                           "genesis": ["genesis.permesi.example.com", f"genesis.{args.namespace}.svc.cluster.local"]}
+
+    def rename(self, instance, domain):
+        """Give the stack the names of one instance; an empty name is the first one."""
+        self.instance = instance
+        self.hosts = {"permesi": ["auth." + domain], "genesis": ["genesis." + domain]}
+        self.names = {"issuer": "https://genesis." + domain, "oidc": "https://auth." + domain, "web": "https://" + domain}
+
+    def further(self, instance, domain):
+        """A second instance on the same PostgreSQL and OpenBao, with its own names and passwords."""
+        other = copy.copy(self)
+        other.rename(instance, domain)
+        other.owners = {service: secrets.token_hex(16) for service in SERVICES}
+        return other
+
+    def object(self, name):
+        return f"{self.instance}-{name}" if self.instance else name
+
+    def releases(self, service):
+        """The Helm releases whose pods are this instance's; one scenario installs both as "permesi"."""
+        return (self.object(service),) if self.instance else (service, "permesi")
+
+    def database(self, service):
+        return f"{self.instance}_{service}" if self.instance else service
 
     def kube(self, *arguments, **kwargs):
         return run([*self.k, *arguments], **kwargs)
@@ -99,6 +133,8 @@ class Stack:
         for prefix in ("BAO", "VAULT"):
             clean.update({f"{prefix}_ADDR": self.address, f"{prefix}_TOKEN": token,
                           f"{prefix}_CACERT": str(self.work / "ca.pem")})
+        if self.instance:
+            clean["BAO_NAMESPACE"] = self.instance
         return clean
 
     def apply(self, *objects):
@@ -153,7 +189,7 @@ class Stack:
         def pod(name, container, volumes):
             return {"apiVersion": "v1", "kind": "Pod", "metadata": meta(name), "spec": {
                 # Only OpenBao, as the token reviewer, gets a service-account token.
-                "automountServiceAccountToken": name == "openbao" and self.kubernetes,
+                "automountServiceAccountToken": name == "openbao" and bool(self.kubernetes),
                 "terminationGracePeriodSeconds": 1,
                 "containers": [{"name": name, **container}], "volumes": volumes}}
 
@@ -191,25 +227,51 @@ class Stack:
         # Readiness reaches the Service after a short delay.
         self.kube("exec", "openbao", "--", "sh", "-c",
                   "for i in $(seq 60); do nc -z -w 1 postgres 5432 && exit 0; sleep 1; done; exit 1")
-        # kubectl picks a free port itself, so scenarios that run together cannot collide.
-        log = self.work / "port-forward.log"
-        with log.open("w") as output:
-            self.forward = subprocess.Popen([*self.k, "port-forward", "pod/openbao", ":8200"],
-                                            stdout=output, stderr=subprocess.DEVNULL)
+        self.address = f"https://127.0.0.1:{self.forward('pod/openbao', 8200)}"
         for _ in range(60):
-            port = re.search(r"127\.0\.0\.1:(\d+)", log.read_text())
-            if port:
-                self.address = f"https://127.0.0.1:{port[1]}"
-                if self.bao("status", check=False).returncode == 0:
-                    return
-            elif self.forward.poll() is not None:
-                break
+            if self.bao("status", check=False).returncode == 0:
+                return
             time.sleep(.5)
         raise RuntimeError("OpenBao did not become reachable")
 
+    def forward(self, target, port):
+        """Forward a free local port; kubectl picks it, so scenarios that run together cannot collide."""
+        log = self.work / f"port-forward-{len(self.forwards)}.log"
+        with log.open("w") as output:
+            process = subprocess.Popen([*self.k, "port-forward", target, f":{port}"],
+                                       stdout=output, stderr=subprocess.DEVNULL)
+        self.forwards.append(process)
+        for _ in range(60):
+            local = re.search(r"127\.0\.0\.1:(\d+)", log.read_text())
+            if local:
+                return int(local[1])
+            if process.poll() is not None:
+                break
+            time.sleep(.5)
+        raise RuntimeError(f"no port-forward to {target}")
+
+    def bootstrap_databases(self):
+        """Create the databases of a further instance the way its guide does."""
+        script = ('IFS= read -r PERMESI_DB_OWNER_PASSWORD; IFS= read -r GENESIS_DB_OWNER_PASSWORD\n'
+                  'export PERMESI_DB_OWNER_PASSWORD GENESIS_DB_OWNER_PASSWORD\n'
+                  'umask 077; PGPASSFILE=$(mktemp); export PGPASSFILE; trap \'rm -f "$PGPASSFILE"\' EXIT\n'
+                  'printf "*:*:*:postgres:%s\\n*:*:*:openbao_$1_permesi:%s\\n*:*:*:openbao_$1_genesis:%s\\n"'
+                  ' "$POSTGRES_PASSWORD" "$PERMESI_DB_OWNER_PASSWORD" "$GENESIS_DB_OWNER_PASSWORD" >"$PGPASSFILE"\n'
+                  'psql -X -w -h 127.0.0.1 -U postgres -d postgres -v ON_ERROR_STOP=1 -v instance="$1" -f /db/sql/00_init.sql')
+        self.kube("exec", "-i", "postgres", "--", "sh", "-c", script, "sh", self.instance,
+                  input="".join(self.owners[service] + "\n" for service in SERVICES))
+
+    def psql(self, database, *arguments, **kwargs):
+        return self.kube("exec", "-i", "postgres", "--", "psql", "-X", "-U", "postgres", "-d", database,
+                         "-v", "ON_ERROR_STOP=1", "-tA", *arguments, **kwargs)
+
     def provision(self):
         """Apply the released module, then the records that operators create."""
-        self.bao("secrets", "disable", "secret/")
+        if self.instance:
+            root = {key: value for key, value in self.environment(self.root_token).items() if key != "BAO_NAMESPACE"}
+            run(["bao", "namespace", "create", self.instance], env=root)
+        else:
+            self.bao("secrets", "disable", "secret/")
         self.bao("secrets", "enable", "-path=transit/opentofu", "transit")
         self.bao("write", "-f", "transit/opentofu/keys/permesi-state")
         module = self.source / "openbao/contrib/opentofu"
@@ -218,12 +280,17 @@ class Stack:
         env.update({f"TF_VAR_{name}_database_password": password for name, password in self.owners.items()})
         if self.kubernetes:
             self.enable_kubernetes_auth()  # the module adds its roles to an existing mount
-            for service in SERVICES:
+            for service in self.kubernetes:
                 env[f"TF_VAR_{service}_kubernetes_agent"] = json.dumps(
-                    {"namespace": self.args.namespace, "service_account": service})
+                    {"namespace": self.args.namespace, "service_account": self.object(service)})
+            for service in SERVICES:
                 env[f"TF_VAR_{service}_dns_sans"] = json.dumps(self.hosts[service])
         providers = Path(self.args.app_source) / "openbao/contrib/opentofu/.terraform/providers"
         plugins = [f"-plugin-dir={providers.resolve()}"] if providers.is_dir() else []
+        if self.instance:
+            env["TF_VAR_instance"] = self.instance
+            # Before init, which would read the state of the first instance with the wrong key.
+            run(["tofu", "workspace", "new", self.instance], cwd=module, env=env)
         run(["tofu", "init", "-input=false", "-lockfile=readonly", *plugins], cwd=module, env=env)
         run(["tofu", "apply", "-auto-approve", "-input=false"], cwd=module, env=env)
         key = run(["openssl", "rand", "-base64", "32"])
@@ -234,15 +301,16 @@ class Stack:
             role = f"{service}-agent"
             ids = {name: self.bao("read", "-field=role_id", f"auth/approle/role/{path}/role-id")
                    for name, path in (("agent", role), ("issuer", role + "-secret-id-issuer"))}
-            self.apply({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": f"{service}-openbao-role-ids"},
+            self.apply({"apiVersion": "v1", "kind": "Secret", "metadata": {"name": self.object(f"{service}-openbao-role-ids")},
                         "stringData": ids})
         policies = [f"-policy={service}-agent-secret-id-issuer-bootstrap" for service in SERVICES]
         self.operator = self.bao("token", "create", "-orphan", "-no-default-policy", "-ttl=2h", "-field=token", *policies)
 
     def enable_kubernetes_auth(self):
         """Create the mount and reviewer from the installation guide, section 3.1."""
-        self.kube("create", "clusterrolebinding", self.reviewer, "--clusterrole=system:auth-delegator",
-                  f"--serviceaccount={self.args.namespace}:default")
+        if not self.instance:
+            self.kube("create", "clusterrolebinding", self.reviewer, "--clusterrole=system:auth-delegator",
+                      f"--serviceaccount={self.args.namespace}:default")
         self.bao("auth", "enable", "kubernetes")
         self.bao("write", "auth/kubernetes/config", "kubernetes_host=https://kubernetes.default.svc:443")
 
@@ -266,34 +334,35 @@ class Stack:
     def install(self, ttl="24h", umbrella=False, kubernetes=None):
         components = {}
         for service in SERVICES:
-            source = {"existingSecret": f"{service}-openbao-role-ids"}
+            source = {"existingSecret": self.object(f"{service}-openbao-role-ids")}
             values = {
-                "fullnameOverride": service, "replicaCount": 2, "serviceAccount": {"automount": False},
+                "fullnameOverride": self.object(service), "replicaCount": self.replicas, "serviceAccount": {"automount": False},
                 "database": {"allowUnverifiedTls": True, "dsn": {
-                    "value": f"postgres://placeholder@postgres:5432/{service}?sslmode=disable"}},
-                "openbao": {"agent": {
+                    "value": f"postgres://placeholder@postgres:5432/{self.database(service)}?sslmode=disable"}},
+                "admission": {"issuer": self.names["issuer"], "audience": "permesi"},
+                "openbao": {"namespace": self.instance, "agent": {
                     "enabled": True, "address": "https://openbao:8200", "ca": {"existingConfigMap": "openbao-ca"},
                     "auth": {"method": "approle", "approle": {
                         "roleId": {**source, "key": "agent"}, "issuer": {"roleId": {**source, "key": "issuer"}}}},
                     "pki": {"role": f"{service}-runtime", "commonName": self.hosts[service][0],
                             "dnsNames": self.hosts[service], "ttl": ttl}}}}
-            if self.kubernetes:
+            if service in self.kubernetes:
                 # No method: this is the chart's default login.
                 values["openbao"]["agent"]["auth"] = {"role": f"{service}-agent", **(kubernetes or {}).get(service, {})}
             if service in self.args.images:
                 values["image"] = self.args.images[service]
             if service == "permesi":
                 values["smtp"] = {"host": "mail.example.test", "from": "signup@example.test"}
-                values["admission"] = {"issuer": "https://genesis.permesi.localhost", "audience": "permesi"}
+                values["auth"] = {"oidcIssuer": self.names["oidc"], "frontendBaseUrl": self.names["web"],
+                                  "opaqueServerId": self.names["oidc"].removeprefix("https://")}
+                values["extraEnv"] = [{"name": "PERMESI_SIGNUP_" + name, "value": value} for name, value in (
+                    ("MODE", "restricted"), ("ALLOWED_DOMAINS", "example.test"), ("DEVELOPMENT_DOMAINS", "example.test"))]
             else:
                 values["admissionSigningVersion"] = 1
-                values["extraEnv"] = [
-                    {"name": "GENESIS_ADMISSION_ISS", "value": "https://genesis.permesi.localhost"},
-                    {"name": "GENESIS_ADMISSION_AUD", "value": "permesi"}]
             components[service] = values
         if not umbrella:
             for service, values in components.items():
-                self.helm(service, self.args.charts_dir / service, values)
+                self.helm(self.object(service), self.args.charts_dir / service, values)
             return
         # Build the dependencies in a copy, away from the checkout's lock file.
         charts = self.work / "stack"
@@ -304,14 +373,16 @@ class Stack:
 
     def pods(self, service):
         return [pod for pod in self.get("pods", "-l", f"app.kubernetes.io/name={service}")["items"]
-                if not pod["metadata"].get("deletionTimestamp")]
+                if not pod["metadata"].get("deletionTimestamp")
+                and pod["metadata"]["labels"]["app.kubernetes.io/instance"] in self.releases(service)]
 
     def all_pods(self):
         return {pod["metadata"]["name"]: pod for service in SERVICES for pod in self.pods(service)}
 
     def bootstrap(self):
         return run([ROOT / "scripts/openbao-issuer-bootstrap.py", "--context", self.args.context, "--namespace",
-                    self.args.namespace, "--permesi-deployment", "permesi", "--genesis-deployment", "genesis"],
+                    self.args.namespace, "--permesi-deployment", self.object("permesi"),
+                    "--genesis-deployment", self.object("genesis")],
                    check=False, env=self.environment(self.operator))
 
     def inside(self, pod, container, script, check=True):
@@ -319,7 +390,8 @@ class Stack:
 
     def login(self, pod):
         """Identify the Agent's current login. The proxy hides the token's ID and accessor."""
-        result = self.inside(pod, "openbao-agent", "bao token lookup -format=json"
+        namespace = f" -namespace={self.instance}" if self.instance else ""
+        result = self.inside(pod, "openbao-agent", f"bao token lookup{namespace} -format=json"
                              " -address=unix:///var/run/secrets/openbao/agent.sock", check=False)
         return json.loads(result.stdout)["data"]["issue_time"] if result.returncode == 0 else ""
 
@@ -634,6 +706,127 @@ def scenario_cap(stack):
     audit(stack)
 
 
+class Site:
+    """The public side of one instance, reached with its own hostnames and its own CA."""
+
+    def __init__(self, stack):
+        self.stack = stack
+        authority = stack.work / f"{stack.object('site')}-ca.pem"
+        authority.write_text(stack.bao("read", "-field=certificate", "pki-root/cert/ca"))
+        self.ports = {service: stack.forward(f"deploy/{stack.object(service)}", 8080) for service in SERVICES}
+        self.tls = ssl.create_default_context(cafile=authority)
+        self.client = {**os.environ, "QS_API_HOST": stack.hosts["permesi"][0], "QS_API_PORT": str(self.ports["permesi"]),
+                       "QS_GENESIS_HOST": stack.hosts["genesis"][0], "QS_GENESIS_PORT": str(self.ports["genesis"]),
+                       "QS_ORIGIN": stack.names["web"]}
+        self.authority = authority
+
+    def request(self, service, method, path, data=None, headers=None):
+        host = self.stack.hosts[service][0]
+        with socket.create_connection(("127.0.0.1", self.ports[service]), timeout=10) as raw, \
+                self.tls.wrap_socket(raw, server_hostname=host) as stream:
+            connection = http.client.HTTPConnection(host, timeout=10)
+            connection.sock = stream
+            connection.request(method, path, None if data is None else json.dumps(data),
+                               {"Host": host, "Origin": self.stack.names["web"], "Content-Type": "application/json",
+                                **(headers or {})})
+            answer = connection.getresponse()
+            return answer.status, answer.read().decode(), answer.headers
+
+    def admission(self):
+        status, body, _ = self.request("genesis", "GET", "/token?client_id=00000000-0000-0000-0000-000000000000")
+        if status != 200:
+            raise RuntimeError(f"Genesis answered {status}")
+        return json.loads(body)["token"]
+
+    def sign_in(self):
+        """Register a new account, confirm its address in the database, sign in and return its cookie."""
+        output = run([self.stack.args.admission_bin, self.authority], env=self.client)
+        email = re.search(r"pending-account email=(\S+)$", output, re.MULTILINE)[1]
+        self.stack.psql(self.stack.database("permesi"), "-v", "email=" + email, input=(
+            "UPDATE users SET status = 'active', email_verified_at = now() WHERE email = :'email';"))
+        headers = {"X-Permesi-Zero-Token": self.admission()}
+        proof = subprocess.Popen([self.stack.args.admission_bin, "--login-proof", email], env=self.client, text=True,
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+        try:
+            blinded = proof.stdout.readline().strip()
+            status, body, _ = self.request("permesi", "POST", "/v1/auth/opaque/login/start",
+                                           {"email": email, "credential_request": blinded}, headers)
+            if status != 200:
+                raise RuntimeError(f"login start answered {status}")
+            final = proof.communicate(body + "\n", timeout=20)[0].strip()
+        finally:
+            proof.kill()
+            proof.wait()
+        status, _, answer = self.request("permesi", "POST", "/v1/auth/opaque/login/finish", {
+            "email": email, "login_id": json.loads(body)["login_id"], "credential_finalization": final}, headers)
+        if status != 204:
+            raise RuntimeError(f"login finish answered {status}")
+        return next(value.split(";")[0] for value in answer.get_all("Set-Cookie") if "permesi_session=" in value)
+
+    def session(self, cookie):
+        """Return the account that a session cookie stands for, or nothing."""
+        status, body, _ = self.request("permesi", "GET", "/v1/auth/session", headers={"Cookie": cookie})
+        return json.loads(body)["user_id"] if status == 200 else None
+
+
+def scenario_instances(stack):
+    shop = stack.further("shop", "shop.example.test")
+    shop.kubernetes = ("permesi",)  # Genesis uses AppRole, so both logins run in a namespace.
+    shop.bootstrap_databases()
+    shop.provision()
+    both = {"the first instance": stack, "the second instance": shop}
+    for one in both.values():
+        one.psql(one.database("genesis"), "-f", "/db/sql/seed_test_client.sql")
+        one.install()
+    wait(lambda: len(shop.waiting()) == 1, 240, "the issuer Agent of the second Genesis waits for a wrapper")
+    check(shop.bootstrap().returncode == 0, "the bootstrap script serves it with BAO_NAMESPACE set")
+    for name, one in both.items():
+        wait(lambda: all_ready(one, 2), 240, f"{name} becomes Ready")
+    if FAILED:
+        return
+
+    sites = {name: Site(one) for name, one in both.items()}
+    cookies = {name: site.sign_in() for name, site in sites.items()}
+    for (name, site), (_, other) in zip(sites.items(), reversed(sites.items())):
+        check(bool(site.session(cookies[name])), f"somebody signs in to {name}")
+        check(other.session(cookies[name]) is None, f"the session of {name} is worth nothing in the other")
+        status, body, _ = other.request("permesi", "POST", "/v1/auth/opaque/login/start",
+                                        {"email": "a@example.test", "credential_request": "AA=="},
+                                        {"X-Permesi-Zero-Token": site.admission()})
+        check(status == 400 and "Invalid token" in body, f"the other refuses an admission token of {name}")
+
+    # What each Agent's token opens at its own place must stay closed at the other's.
+    def ask(one, service, namespace, *command):
+        pod = one.pods(service)[0]["metadata"]["name"]
+        place = f"-namespace={namespace} " if namespace else ""
+        return one.inside(pod, "openbao-agent", f"bao {command[0]} {place}-format=json"
+                          f" -address=unix:///var/run/secrets/openbao/agent.sock {command[1]}", check=False)
+
+    paths = {"permesi": [("read", "secret/permesi/data/admission-authority"), ("read", "secret/permesi/data/email-outbox"),
+                         ("write", "transit/permesi/encrypt/identity-providers plaintext=eA=="),
+                         ("write", "transit/permesi/sign/oidc-signing input=eA=="), ("read", "database/creds/permesi")],
+             "genesis": [("write", "transit/genesis/sign/genesis-signing input=eA== key_version=1"), ("read", "database/creds/genesis")]}
+    for name, one in both.items():
+        foreign = "" if one.instance else shop.instance
+        for service in SERVICES:
+            own = [ask(one, service, one.instance, *command) for command in paths[service]]
+            check(all(answer.returncode == 0 for answer in own), f"{service} of {name} reaches its own secrets and keys")
+            refused = [ask(one, service, foreign, *command) for command in paths[service]]
+            check(all(answer.returncode and "Code: 403" in answer.stderr for answer in refused),
+                  f"{service} of {name} is refused every secret and key of the other")
+            login = json.loads(own[-1].stdout)["data"]
+            reached = {}
+            for database in ("permesi", "genesis", "shop_permesi", "shop_genesis"):
+                result = one.kube("exec", "-i", "postgres", "--", "sh", "-c",
+                                  'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -X -h 127.0.0.1 -U "$1" -d "$2" -c "SELECT 1"',
+                                  "sh", login["username"], database, input=login["password"] + "\n", check=False)
+                reached[database] = result.returncode == 0
+                if result.returncode and "permission denied for database" not in result.stderr:
+                    reached[database] = "error"
+            check(reached == {database: database == one.database(service) for database in reached},
+                  f"the database login of {service} of {name} opens only its own database")
+
+
 def audit(stack):
     """Check the server's record of every SecretID request, and the pod logs."""
     entries = [e for e in stack.audit() if e["type"] == "response" and not e.get("error")
@@ -657,7 +850,7 @@ def audit(stack):
 
 
 SCENARIOS = {"kubernetes": scenario_kubernetes, "renewal": scenario_renewal, "restarts": scenario_restarts, "relogin": scenario_relogin,
-             "outage": scenario_outage, "cap": scenario_cap}
+             "outage": scenario_outage, "cap": scenario_cap, "instances": scenario_instances}
 
 
 def main():
@@ -671,10 +864,13 @@ def main():
     parser.add_argument("--node-runtime", default="podman", choices=("podman", "docker"))
     parser.add_argument("--images", type=json.loads, default={},
                         help="JSON chart image values per service (default: the charts' images)")
+    parser.add_argument("--admission-bin", type=Path, help="built scripts/quickstart/admission client, for instances")
     parser.add_argument("--keep", action="store_true", help="keep the namespace for inspection")
     args = parser.parse_args()
     if not args.namespace.startswith("qv-approle-") or not args.context.startswith("kind-"):
         parser.error("use a kind context and a qv-approle-* namespace")
+    if args.scenario == "instances" and not (args.admission_bin and args.admission_bin.is_file()):
+        parser.error("the instances scenario needs --admission-bin")
     for tool in (["bao", "version"], ["tofu", "version"], ["helm", "version"], ["openssl", "version"]):
         run(tool)
     work = Path(tempfile.mkdtemp(prefix="agent-approle-", dir=os.environ.get("TMPDIR")))
@@ -683,15 +879,18 @@ def main():
         parser.error("the namespace already exists")
     stack.kube("create", "namespace", args.namespace)
     try:
+        if args.scenario == "instances":
+            stack.rename("", "first.example.test")
+            stack.replicas = 1
         stack.dependencies()
         stack.provision()
         stack.kube("label", "namespace", args.namespace, "pod-security.kubernetes.io/enforce=restricted")
         report("INFO", "fixture ready")
         SCENARIOS[args.scenario](stack)
     finally:
-        if stack.forward:
-            stack.forward.terminate()
-            stack.forward.wait()
+        for forward in stack.forwards:
+            forward.terminate()
+            forward.wait()
         shutil.rmtree(work)
         if not args.keep:
             stack.kube("delete", "namespace", args.namespace, "--wait=false")

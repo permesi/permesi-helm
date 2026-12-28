@@ -31,7 +31,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "scripts/quickstart/tests/real-agent-approle.py"
 APPLICATION = "https://github.com/permesi/permesi.git"
-SCENARIOS = ("kubernetes", "renewal", "restarts", "relogin", "outage", "cap")
+SCENARIOS = ("kubernetes", "renewal", "restarts", "relogin", "outage", "cap", "instances")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RUNNING = set()
 STOP = {"signal": 0, "hold": False}
@@ -200,6 +200,8 @@ def scenarios(args, cluster, work, checkout, commit, images):
                    "--node-runtime", args.runtime, *(["--keep"] if args.keep else [])]
         if images:
             command += ["--images", json.dumps(images)]
+        if name == "instances":
+            command += ["--admission-bin", work / "admission/release/quickstart-admission"]
         # Scenarios put root tokens and keys here; it is removed with the work directory.
         temporary = work / name
         temporary.mkdir()
@@ -246,6 +248,8 @@ def arguments():
     if not args.app_revision:
         args.app_revision = json.loads((ROOT / "scripts/quickstart/lock.json").read_text())["appRevision"]
     missing = [tool for tool in ("bao", "git", "helm", "kind", "kubectl", "openssl", "tofu") if not shutil.which(tool)]
+    if "instances" in args.scenarios and not shutil.which("cargo"):
+        missing.append("cargo")
     if missing:
         parser.error(f"missing tools: {', '.join(missing)}")
     for runtime in [args.runtime] if args.runtime else ["podman", "docker"]:
@@ -266,6 +270,9 @@ def main():
             for reference in args.images.values():
                 run(args.runtime, "image", "inspect", reference)
             checkout, commit = application(args, work)
+            if "instances" in args.scenarios:  # signs in with a real OPAQUE client
+                run("cargo", "build", "--quiet", "--locked", "--release", "--manifest-path",
+                    ROOT / "scripts/quickstart/admission/Cargo.toml", "--target-dir", work / "admission")
             say(f"Creating Kind cluster {cluster.name} with {args.runtime}; application {commit[:12]}")
             if cluster.leftovers():
                 raise RuntimeError(f"a cluster named {cluster.name} already exists")

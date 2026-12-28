@@ -1,7 +1,8 @@
 //! Real quickstart smoke: Genesis token -> OPAQUE signup start/finish.
 //! Usage: quickstart-admission CA_FILE [--expect-rejected | --report-private-account]
-//! Env: QS_API_PORT (8443), QS_GENESIS_PORT (9443), QS_ORIGIN
-//! (https://localhost:7443). curl performs TLS/hostname checking. Tokens and
+//! Env: QS_API_HOST (api.localhost), QS_API_PORT (8443), QS_GENESIS_HOST (genesis.localhost),
+//! QS_GENESIS_PORT (9443), QS_ORIGIN (https://localhost:7443). The API host is also the OPAQUE
+//! server ID. curl performs TLS/hostname checking. Tokens and
 //! protocol transcripts stay in memory/stdin, never argv, files or diagnostics.
 mod login;
 
@@ -19,7 +20,7 @@ impl CipherSuite for Suite {
     type Ksf = argon2::Argon2<'static>;
 }
 
-struct Http { ca: String, origin: String, api_port: String, genesis_port: String }
+struct Http { ca: String, origin: String, api_host: String, genesis_host: String, api_port: String, genesis_port: String }
 impl Http {
     fn request(&self, genesis: bool, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<(u16, String), String> {
         let (status, body, _) = self.exchange(genesis, path, body, token)?;
@@ -27,7 +28,7 @@ impl Http {
     }
     /// Like `request`, also returning the first `Set-Cookie` header (empty when absent).
     fn exchange(&self, genesis: bool, path: &str, body: Option<&Value>, token: Option<&str>) -> Result<(u16, String, String), String> {
-        let (host, port) = if genesis { ("genesis.localhost", &self.genesis_port) } else { ("api.localhost", &self.api_port) };
+        let (host, port) = if genesis { (&self.genesis_host, &self.genesis_port) } else { (&self.api_host, &self.api_port) };
         let mut cmd = Command::new("curl");
         cmd.args(["--silent", "--show-error", "--noproxy", "*", "--max-time", "30", "--cacert", &self.ca,
             "--resolve", &format!("{host}:{port}:127.0.0.1"), "--write-out", "\n%header{set-cookie}\n%{http_code}",
@@ -62,6 +63,7 @@ fn error_message(body: &str) -> String {
         .and_then(|v| v["error"]["message"].as_str().map(str::to_owned))
         .unwrap_or_else(|| body.to_owned())
 }
+fn api_host() -> String { env::var("QS_API_HOST").unwrap_or_else(|_| "api.localhost".into()) }
 fn run() -> Result<(), String> {
     if env::args().nth(1).as_deref() == Some("--login-proof") {
         let email = env::args().nth(2).ok_or("missing fixture email")?;
@@ -69,6 +71,7 @@ fn run() -> Result<(), String> {
     }
     let ca = env::args().nth(1).ok_or("Usage: quickstart-admission CA_FILE [--expect-rejected | --report-private-account]")?;
     let http = Http { ca, origin: env::var("QS_ORIGIN").unwrap_or_else(|_| "https://localhost:7443".into()),
+        api_host: api_host(), genesis_host: env::var("QS_GENESIS_HOST").unwrap_or_else(|_| "genesis.localhost".into()),
         api_port: env::var("QS_API_PORT").unwrap_or_else(|_| "8443".into()),
         genesis_port: env::var("QS_GENESIS_PORT").unwrap_or_else(|_| "9443".into()) };
     let (status, body) = http.request(true, "/token?client_id=00000000-0000-0000-0000-000000000000", None, None)?;
@@ -110,7 +113,7 @@ fn run() -> Result<(), String> {
     let response = RegistrationResponse::<Suite>::deserialize(&bytes).map_err(|_| "Invalid OPAQUE registration response")?;
     println!("PASS: real Genesis zero token accepted by Permesi; signup/start 200 with decodable OPAQUE response");
     let ksf = argon2::Argon2::default();
-    let params = ClientRegistrationFinishParameters::new(Identifiers { client: Some(email.as_bytes()), server: Some(b"api.localhost") }, Some(&ksf));
+    let params = ClientRegistrationFinishParameters::new(Identifiers { client: Some(email.as_bytes()), server: Some(http.api_host.as_bytes()) }, Some(&ksf));
     let finish = registration.state.finish(&mut rng, password, response, params).map_err(|_| "OPAQUE finish failed")?;
     let body = json!({"email":email,"registration_record":STANDARD.encode(finish.message.serialize())});
     let (status, _, cookie) = http.exchange(false, "/v1/auth/opaque/signup/finish", Some(&body), Some(token))?;

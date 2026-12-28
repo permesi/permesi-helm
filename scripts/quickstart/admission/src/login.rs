@@ -1,6 +1,6 @@
 //! Run the client side of one disposable test login over the parent's private pipes.
 //! The parent performs the verified HTTPS requests and retains the resulting session.
-use super::{STANDARD, Suite, field};
+use super::{STANDARD, Suite, api_host, field};
 use base64::Engine as _;
 use opaque_ke::{ClientLogin, ClientLoginFinishParameters, CredentialResponse, Identifiers};
 use rand::{SeedableRng as _, rngs::{StdRng, SysRng}};
@@ -18,7 +18,8 @@ pub fn proof(email: &str) -> Result<(), String> {
     let fields: Value = serde_json::from_str(&response).map_err(|_| "invalid server response")?;
     let bytes = STANDARD.decode(field(&fields, "credential_response")?).map_err(|_| "invalid response encoding")?;
     let message = CredentialResponse::<Suite>::deserialize(&bytes).map_err(|_| "invalid OPAQUE response")?;
-    let identifiers = Identifiers { client: Some(email.as_bytes()), server: Some(b"api.localhost") };
+    let server = api_host();
+    let identifiers = Identifiers { client: Some(email.as_bytes()), server: Some(server.as_bytes()) };
     let ksf = argon2::Argon2::default();
     let params = ClientLoginFinishParameters::new(None, identifiers, Some(&ksf));
     let result = client.state.finish(&mut rng, password, message, params).map_err(|_| "OPAQUE login failed")?;

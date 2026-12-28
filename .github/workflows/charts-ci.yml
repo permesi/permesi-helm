@@ -388,14 +388,17 @@ jobs:
             --admission-bin "$RUNNER_TEMP/quickstart-admission/release/quickstart-admission"
 
   agent-login:
-    # The live Agent login tests, with the released images. Every chart change runs the
-    # default login. Before a release, on develop and main, every scenario must pass;
-    # each gets its own runner because the timing checks need the CPU.
+    # The live Agent login tests, with the released images on develop and main, and with the
+    # paired development application elsewhere. Every chart change runs the default login.
+    # Before a release, on develop and main, every scenario must pass; each gets its own
+    # runner because the timing checks need the CPU.
     name: agent-login (${{ matrix.scenario }})
     runs-on: ubuntu-latest
     needs: lint
     if: needs.lint.outputs.real_deps_needed == 'true'
-    timeout-minutes: 30
+    timeout-minutes: 60
+    env:
+      DEVELOPMENT: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' }}
     strategy:
       fail-fast: false
       matrix:
@@ -414,10 +417,64 @@ jobs:
         with:
           install: false
 
+      # A chart may need an application that is not released yet.
+      - name: Resolve the development application
+        id: fixture
+        if: env.DEVELOPMENT == 'true'
+        run: |
+          python3 -m pip install --break-system-packages -r scripts/ci/requirements.txt
+          python3 scripts/ci/check-release-fixture.py --development --github-output "$GITHUB_OUTPUT"
+
+      - name: Checkout the development application
+        if: env.DEVELOPMENT == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: permesi/permesi
+          ref: ${{ steps.fixture.outputs.app_revision }}
+          path: application
+          persist-credentials: false
+
+      - name: Setup Rust for the development application
+        if: env.DEVELOPMENT == 'true'
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - name: Setup Node for the development frontend
+        if: env.DEVELOPMENT == 'true'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Setup the development MUSL compiler
+        if: env.DEVELOPMENT == 'true'
+        uses: ./application/.github/actions/ensure-musl-toolchain
+
+      - name: Build the development images
+        if: env.DEVELOPMENT == 'true'
+        env:
+          APP_SHA: ${{ steps.fixture.outputs.app_revision }}
+        run: |
+          rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
+          bash scripts/ci/build-development-archives.sh
+          for service in permesi genesis; do
+            podman save "localhost/permesi-candidate/$service:$APP_SHA" | docker load
+          done
+
       - name: Run the scenario on a disposable cluster
         env:
           SCENARIO: ${{ matrix.scenario }}
-        run: mise x just@1.59.0 -- just test-k8s "$SCENARIO" --runtime docker
+          APP_SHA: ${{ steps.fixture.outputs.app_revision }}
+        run: |
+          args=()
+          if [[ "$DEVELOPMENT" == true ]]; then
+            args+=(--app-source application --app-revision "$APP_SHA")
+            for service in permesi genesis; do
+              args+=(--image "$service=localhost/permesi-candidate/$service:$APP_SHA")
+            done
+          fi
+          mise x just@1.59.0 -- just test-k8s "$SCENARIO" --runtime docker "${args[@]}"
 
   # The release checks this one job on develop.
   ci-ok:

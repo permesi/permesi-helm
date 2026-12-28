@@ -168,7 +168,7 @@ for m in transit/permesi:transit transit/genesis:transit database:database pki-r
   check "${m%%:*} is ${m##*:}" test "$(mount_type "${m%%:*}")" = "${m##*:}"
 done
 check "dev-mode default secret/ mount removed" test -z "$(mount_type secret)"
-for k in transit/permesi/keys/totp:chacha20-poly1305 transit/genesis/keys/genesis-signing:ed25519 transit/permesi/keys/oidc-signing:rsa-2048; do
+for k in transit/permesi/keys/totp:chacha20-poly1305 transit/permesi/keys/identity-providers:chacha20-poly1305 transit/genesis/keys/genesis-signing:ed25519 transit/permesi/keys/oidc-signing:rsa-2048; do
   # Disabled mode may retain a prior key; the permission-denial check below is mandatory.
   [[ "$k" != transit/permesi/keys/oidc-signing:* || "$OIDC_ENABLED" == true ]] || continue
   key="${k%%:*}"
@@ -244,6 +244,7 @@ deny()  { local desc="$1" tok="$2"; shift 2; local out; if out="$(vas "${tok}" "
 
 allow "permesi reads secret/permesi/data/config" "${PT}" kv get -mount=secret/permesi -field=opaque_server_seed config
 allow "permesi generates a TOTP data key (transit/permesi/datakey/plaintext/totp)" "${PT}" write -f -field=ciphertext transit/permesi/datakey/plaintext/totp
+allow "permesi encrypts a provider secret (transit/permesi/encrypt/identity-providers)" "${PT}" write -field=ciphertext transit/permesi/encrypt/identity-providers plaintext=cXVpY2tzdGFydA==
 if [[ "$OIDC_ENABLED" == true ]]; then
   allow "permesi signs with transit/permesi/sign/oidc-signing" "${PT}" write -field=signature transit/permesi/sign/oidc-signing input=cXVpY2tzdGFydA==
 else
@@ -274,6 +275,7 @@ for path in secret/permesi/data/email-outbox secret/permesi/data/smtp; do
 done
 deny "genesis -> database/creds/permesi" "${GT}" read database/creds/permesi
 deny "genesis -> transit/permesi/decrypt/totp" "${GT}" write transit/permesi/decrypt/totp ciphertext=vault:v1:AAAA
+deny "genesis -> transit/permesi/decrypt/identity-providers" "${GT}" write transit/permesi/decrypt/identity-providers ciphertext=vault:v1:AAAA
 deny "genesis -> transit/permesi/sign/oidc-signing" "${GT}" write transit/permesi/sign/oidc-signing input=cXVpY2tzdGFydA==
 deny "genesis -> pki-int/issue/permesi-runtime" "${GT}" write pki-int/issue/permesi-runtime common_name="${svc_fqdn}"
 deny "genesis -> sys/mounts" "${GT}" read sys/mounts

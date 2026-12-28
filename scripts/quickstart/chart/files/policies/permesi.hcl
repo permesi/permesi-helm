@@ -19,5 +19,8 @@ path "secret/permesi/data/turnstile"           { capabilities = ["read"] }
 path "secret/permesi/data/config"              { capabilities = ["read"] }
 path "transit/permesi/datakey/plaintext/totp"  { capabilities = ["update"] }
 path "transit/permesi/decrypt/totp"            { capabilities = ["update"] }
+# Client secrets of sign-in providers.
+path "transit/permesi/encrypt/identity-providers" { capabilities = ["update"] }
+path "transit/permesi/decrypt/identity-providers" { capabilities = ["update"] }
 
 path "secret/permesi/data/admission-authority" { capabilities = ["read"] }

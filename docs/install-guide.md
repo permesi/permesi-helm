@@ -914,6 +914,9 @@ bao secrets enable -path=transit/genesis transit
 
 bao write -f transit/permesi/keys/totp \
   type=chacha20-poly1305 auto_rotate_period=2592000
+# Client secrets of sign-in providers such as Google.
+bao write -f transit/permesi/keys/identity-providers \
+  type=chacha20-poly1305 auto_rotate_period=2592000
 # Operators stage, publish and activate admission signing versions explicitly.
 bao write -f transit/genesis/keys/genesis-signing \
   type=ed25519 auto_rotate_period=0
@@ -1088,6 +1091,8 @@ path "secret/permesi/data/email-outbox" { capabilities = ["read"] }
 path "secret/permesi/data/smtp"     { capabilities = ["read"] }
 path "transit/permesi/datakey/plaintext/totp" { capabilities = ["update"] }
 path "transit/permesi/decrypt/totp" { capabilities = ["update"] }
+path "transit/permesi/encrypt/identity-providers" { capabilities = ["update"] }
+path "transit/permesi/decrypt/identity-providers" { capabilities = ["update"] }
 
 # OIDC enabled only
 path "transit/permesi/keys/oidc-signing" { capabilities = ["read"] }

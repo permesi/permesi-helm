@@ -149,11 +149,12 @@ fi
 require_fields email-outbox active_kid keys
 
 # --- 3. transit mounts + keys ------------------------------------------------
-# TOTP and OIDC keys rotate every 30 days. Operators stage, publish and activate
+# TOTP, provider secret and OIDC keys rotate every 30 days. Operators stage, publish and activate
 # admission signing versions explicitly, so genesis-signing never auto-rotates.
 ensure_mount transit/permesi transit
 ensure_mount transit/genesis transit
 ensure_transit_key transit/permesi totp chacha20-poly1305 720h
+ensure_transit_key transit/permesi identity-providers chacha20-poly1305 720h
 ensure_transit_key transit/genesis genesis-signing ed25519 0
 if [ "$OIDC_ENABLED" = "true" ]; then
   ensure_transit_key transit/permesi oidc-signing rsa-2048 720h

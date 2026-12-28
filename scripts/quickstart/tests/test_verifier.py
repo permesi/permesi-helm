@@ -86,7 +86,7 @@ vroot() {
   local field="${3#-field=}" path="${4:-}"
   [[ "$*" != *oidc-signing* ]] || return 2
   case "$*" in
-    *-field=type*totp) echo chacha20-poly1305 ;;
+    *-field=type*totp|*-field=type*identity-providers) echo chacha20-poly1305 ;;
     *-field=type*genesis-signing) echo ed25519 ;;
     *-field=exportable*|*-field=allow_plaintext_backup*) echo false ;;
     *-field=auto_rotate_period*genesis-signing) echo 0 ;;

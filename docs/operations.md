@@ -271,7 +271,9 @@ Enabling `networkPolicy` sets `policyTypes: [Ingress, Egress]` and renders empty
 `ingress`/`egress` lists when no rules are supplied — i.e. **deny-all** semantics.
 Turning policy on without allow-lists will cut off all traffic. The example lists
 the required flows: DNS, PostgreSQL, OpenBao, SMTP and the ingress controller
-namespace; Permesi does not call Genesis. Web pods need only DNS egress (the browser, not
+namespace; Permesi does not call Genesis. Permesi also needs HTTPS to
+`oauth2.googleapis.com` when people may sign in with Google, and to
+`challenges.cloudflare.com` for the optional human check. Web pods need only DNS egress (the browser, not
 nginx, calls the backends). Adjust namespace labels and `ipBlock` CIDRs to your
 environment.
 

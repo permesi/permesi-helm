@@ -175,11 +175,11 @@ def schema_change(app, service, old, new):
     guide = f"{APP}/blob/{new_tag}/SETUP.md#upgrading-the-database"
     if before is not None and (after is None or after < before):
         raise ValueError(f"unexpected {service} schema revision {before} -> {after}")
+    if before == after and git(app, "diff", "--name-only", old_sha, new_sha, "--", schema):
+        # Maybe only a comment, but nobody recorded that.
+        return (f"`{Path(schema).name}` changed without a new schema revision. The Permesi release notes say "
+                f"whether an existing {service} database needs it.")
     if after is None:
-        # Without a revision only the text can tell.
-        if git(app, "diff", "--name-only", old_sha, new_sha, "--", schema):
-            return (f"`{Path(schema).name}` changed, and the {service} schema records no revision yet. The Permesi "
-                    "release notes say whether an existing database needs it.")
         return f"No {service} SQL is needed: its schema did not change."
     if before != after:
         found = "no recorded revision" if before is None else f"revision {before}"

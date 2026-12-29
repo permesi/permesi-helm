@@ -104,6 +104,9 @@ class ApplicationChanges(unittest.TestCase):
 
     def test_a_changed_schema_without_a_revision_is_never_called_unchanged(self):
         self.assertIn("`01_genesis.sql` changed", self.changes({GENESIS: "-- something else\n"}))
+        text = self.changes({PERMESI: self.schema(4) + "CREATE TABLE forgotten ();\n"})
+        self.assertIn("`02_permesi.sql` changed without a new schema revision", text)
+        self.assertNotIn("No Permesi SQL is needed", text)
 
     def test_other_sql_and_the_module_are_named(self):
         text = self.changes({"db/sql/cron_jobs.sql": "b", f"{notes.MODULE}/policies/new.hcl": "b"})

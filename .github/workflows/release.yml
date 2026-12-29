@@ -106,14 +106,22 @@ jobs:
         with:
           subject-path: dist/*.tgz
 
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.16.4
+
       - name: Write the release notes
         run: |
           set -euo pipefail
+          python3 -m pip install -r scripts/ci/requirements.txt
+          python3 scripts/ci/release-notes.py write > "$RUNNER_TEMP/upgrade.md"
           previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude "v$VERSION" "$GITHUB_SHA")"
           app="$(awk '/^appVersion:/{print $2}' charts/permesi-stack/Chart.yaml)"
           {
             echo "Charts \`permesi\`, \`genesis\`, \`web\` and \`permesi-stack\` $VERSION for Permesi $app,"
             echo "published to \`oci://ghcr.io/permesi/charts\`."
+            echo
+            cat "$RUNNER_TEMP/upgrade.md"
             printf '\n## Changes\n\n'
             git log --no-merges --format='- %s (%h)' "$previous..$GITHUB_SHA" | grep -vE '^- Bump version to ' ||
               echo '- Only the version bump.'

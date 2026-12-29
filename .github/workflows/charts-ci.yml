@@ -61,6 +61,8 @@ jobs:
         run: |
           python3 -m pip install -r scripts/ci/requirements.txt
           python3 scripts/ci/check-release-fixture.py
+          # `write` checks UPGRADING.md and shows the notes of a release from this commit.
+          python3 scripts/ci/release-notes.py write
           python3 -m unittest discover -s scripts/ci -p 'test_*.py' -v
           python3 scripts/ci/test-release.py
           bash scripts/ci/test-release-bump.sh

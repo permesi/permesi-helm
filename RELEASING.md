@@ -7,6 +7,18 @@ verified draft, and `main` moves only after that.
 You need Bash, Git, jq, [mise](https://mise.jdx.dev) and its `just`, the
 `helm-unittest` plugin, a GitHub CLI login, and a Git signing key that GitHub knows.
 
+## Upgrade notes
+
+Every chart release starts with **Before you upgrade**: the values to change, whether the Permesi SQL and the
+OpenBao module must be applied, and a link to the Permesi release notes. `scripts/ci/release-notes.py` writes it
+for both kinds of release. It compares the SQL and the module of both Permesi versions itself; the values come from
+[UPGRADING.md](UPGRADING.md).
+
+If values that worked with the latest release fail now, or a value was removed or lost its default, `just test`
+and CI fail until `UPGRADING.md` has the section `## Upgrading from X.Y.Z` with that release's version. They try the
+values files of the charts' own tests and examples, so describe a change that only other values notice
+yourself. If a new release comes out before yours, rename the section to its version.
+
 ## A chart release
 
 1. Push your work to `sandbox` and wait for **CI OK** in Charts CI (about 35 minutes).

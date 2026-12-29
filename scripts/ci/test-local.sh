@@ -7,6 +7,7 @@ grep -q '^unittest' <<<"$(helm plugin list)" || {
     exit 1
 }
 python3 scripts/ci/check-release-fixture.py
+python3 scripts/ci/release-notes.py check
 # An ignored Chart.lock from an older version would stop the build, so resolve again.
 helm dependency update --skip-refresh charts/permesi-stack >/dev/null
 helm unittest charts/permesi charts/genesis charts/web charts/permesi-stack scripts/quickstart/chart

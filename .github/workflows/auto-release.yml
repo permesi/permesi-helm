@@ -33,7 +33,13 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: ${{ steps.target.outputs.sha }}
+          # The release notes compare with the previous release.
+          fetch-depth: 0
           persist-credentials: false
+
+      - uses: azure/setup-helm@v5
+        with:
+          version: v3.16.4
 
       - name: Require successful CI for this main revision
         env:
@@ -96,10 +102,13 @@ jobs:
         run: |-
           set -euo pipefail
 
+          upgrade="$(python3 scripts/ci/release-notes.py write)"
           notes=$(cat <<NOTES
           ## permesi-helm ${VERSION}
 
           Automated release created after successful Charts CI on main.
+
+          ${upgrade}
 
           ### Charts
           - permesi

@@ -6,10 +6,10 @@ replicaCount: 2
 
 image:
   repository: ghcr.io/permesi/genesis
-  tag: 0.7.1
+  tag: 0.7.2
   # Required sha256:<64 hex> digest; it replaces the tag in the image reference
   # (repository@digest). Release bumps set it; update tag and digest together.
-  digest: "sha256:66b89d106cbfe6b573dd4bb101c3405ace1ec61df587f1a67f8fac935f58447f"
+  digest: "sha256:a4d9cad057f1fc15eede2726d8d43917e4dc71f589e468e44395c2c762ac2b3e"
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 

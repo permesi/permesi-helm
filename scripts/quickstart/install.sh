@@ -198,8 +198,10 @@ if [[ -n "${APP_SOURCE}" ]]; then
   flush() {
     local name="${QS_FULLNAME}-sql-${#cms[@]}" args=() f
     for f in "${batch[@]}"; do args+=("--from-file=${f}"); done
+    # The server merges: a client-side apply also copies the SQL into an annotation, which may
+    # hold only 256 KiB.
     "${K[@]}" -n "${NAMESPACE}" create configmap "${name}" "${args[@]}" --dry-run=client -o yaml \
-      | "${K[@]}" -n "${NAMESPACE}" apply -f - >/dev/null
+      | "${K[@]}" -n "${NAMESPACE}" apply --server-side --force-conflicts -f - >/dev/null
     "${K[@]}" -n "${NAMESPACE}" label configmap "${name}" --overwrite \
       app.kubernetes.io/name=permesi-quickstart app.kubernetes.io/instance="${QS_RELEASE}" \
       app.kubernetes.io/component=sql-schema >/dev/null

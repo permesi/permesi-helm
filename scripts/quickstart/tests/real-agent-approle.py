@@ -138,7 +138,9 @@ class Stack:
         return clean
 
     def apply(self, *objects):
-        self.kube("apply", "-f", "-", input=json.dumps({"apiVersion": "v1", "kind": "List", "items": list(objects)}))
+        # A client-side apply would copy the SQL into an annotation, which may hold only 256 KiB.
+        self.kube("apply", "--server-side", "--force-conflicts", "-f", "-",
+                  input=json.dumps({"apiVersion": "v1", "kind": "List", "items": list(objects)}))
 
     # --- fixture ---------------------------------------------------------------
 

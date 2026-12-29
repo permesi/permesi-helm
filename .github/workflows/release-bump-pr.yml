@@ -57,6 +57,8 @@ jobs:
         uses: actions/checkout@v7
         with:
           ref: main
+          # The upgrade notes compare with the previous chart release.
+          fetch-depth: 0
 
       - name: Resolve release
         id: meta
@@ -113,6 +115,10 @@ jobs:
           python3 scripts/ci/apply-release.py --app-source "$app" --archive "$RUNNER_TEMP/source.tar.gz" \
             --version "$VERSION" --revision "$revision" --chart-version "$CHART_VERSION" "${args[@]}"
           echo "chart_version=$(awk '/^version:/{print $2; exit}' charts/permesi-stack/Chart.yaml)" >> "$GITHUB_OUTPUT"
+
+      # A new Permesi version whose SQL can't be compared must stop here, before main moves.
+      - name: Write the upgrade notes of this release
+        run: python3 scripts/ci/release-notes.py write
 
       - name: Install packaged release and authenticate before opening the PR
         uses: helm/kind-action@v1

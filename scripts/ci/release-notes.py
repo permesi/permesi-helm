@@ -26,9 +26,11 @@ RENDERED = ("permesi", "genesis", "permesi-stack")
 # The umbrella chart takes the quickstart chart from its place in the repository.
 PARTS = ("charts", "docs/examples", "scripts/quickstart/chart")
 APP = "https://github.com/permesi/permesi"
-SCHEMA = "db/sql/02_permesi.sql"
-# What an upgrade of the Permesi schema already includes.
-UPGRADE = {SCHEMA, "db/sql/upgrade_permesi.sql", "db/sql/verify_permesi.sql", "db/sql/README.md"}
+# Each service has a database of its own, whose schema records a revision.
+SCHEMAS = {"Permesi": "db/sql/02_permesi.sql", "Genesis": "db/sql/01_genesis.sql"}
+# What an upgrade of the two schemas already includes.
+UPGRADE = {*SCHEMAS.values(), "db/sql/README.md",
+           *(f"db/sql/{step}_{name.lower()}.sql" for step in ("upgrade", "verify") for name in SCHEMAS)}
 MODULE = "openbao/contrib/opentofu"
 
 
@@ -157,31 +159,41 @@ def fetch_app(target, revisions):
     git(target, "fetch", "-q", "--depth=1", "--filter=blob:none", "origin", *revisions)
 
 
-def schema_revision(app, revision):
+def schema_revision(app, revision, schema):
     """Read the schema revision a version installs; None for one from before revisions existed."""
-    found = re.findall(r"schema_revisions WHERE revision > (\d+)", git(app, "show", f"{revision}:{SCHEMA}"))
+    found = re.findall(r"schema_revisions WHERE revision > (\d+)", git(app, "show", f"{revision}:{schema}"))
     if len(set(found)) > 1:
-        raise ValueError(f"{SCHEMA} at {revision} names several schema revisions")
+        raise ValueError(f"{schema} at {revision} names several schema revisions")
     return int(found[0]) if found else None
+
+
+def schema_change(app, service, old, new):
+    """Say whether an existing database of one service needs SQL, and what has to stop meanwhile."""
+    schema = SCHEMAS[service]
+    (_, old_sha), (new_tag, new_sha) = old, new
+    before, after = (schema_revision(app, sha, schema) for sha in (old_sha, new_sha))
+    guide = f"{APP}/blob/{new_tag}/SETUP.md#upgrading-the-database"
+    if before is not None and (after is None or after < before):
+        raise ValueError(f"unexpected {service} schema revision {before} -> {after}")
+    if after is None:
+        # Without a revision only the text can tell.
+        if git(app, "diff", "--name-only", old_sha, new_sha, "--", schema):
+            return (f"`{Path(schema).name}` changed, and the {service} schema records no revision yet. The Permesi "
+                    "release notes say whether an existing database needs it.")
+        return f"No {service} SQL is needed: its schema did not change."
+    if before != after:
+        found = "no recorded revision" if before is None else f"revision {before}"
+        return (f"**Apply the {service} SQL before the new version starts**: the schema goes from {found} "
+                f"to {after}. {service} must be stopped meanwhile. See [upgrading the database]({guide}).")
+    return f"No {service} SQL is needed: the schema stays at revision {after}."
 
 
 def app_changes(app, old, new):
     """Say in full sentences what the SQL and the OpenBao module of two Permesi versions need."""
-    (old_tag, old_sha), (new_tag, new_sha) = old, new
-    before, after = schema_revision(app, old_sha), schema_revision(app, new_sha)
-    guide = f"{APP}/blob/{new_tag}/SETUP.md#upgrading-the-database"
-    if after is None or (before is not None and after < before):
-        raise ValueError(f"unexpected schema revision {before} -> {after}")
+    (_, old_sha), (new_tag, new_sha) = old, new
     changed = set(git(app, "diff", "--name-only", "--no-renames", old_sha, new_sha, "--",
                       "db/sql", MODULE).split())
-    if before is None:
-        sql = f"Permesi {new_tag} has a new schema (revision {after}). Read [how to get there]({guide}) first."
-    elif before != after:
-        sql = (f"**Apply the Permesi SQL before the new version starts**: the schema goes from revision {before} "
-               f"to {after}. Permesi must be stopped meanwhile. See [upgrading the database]({guide}).")
-    else:
-        sql = f"No Permesi SQL is needed: the schema stays at revision {after}."
-    lines = [f"- {sql}"]
+    lines = [f"- {schema_change(app, service, old, new)}" for service in SCHEMAS]
     others = sorted(Path(file).name for file in changed if file.startswith("db/sql/") and file not in UPGRADE)
     if others:
         names = ", ".join(f"`{name}`" for name in others)

@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 spec = importlib.util.spec_from_file_location("release_notes", ROOT / "scripts/ci/release-notes.py")
 notes = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notes)
+PERMESI, GENESIS = notes.SCHEMAS["Permesi"], notes.SCHEMAS["Genesis"]
 
 
 class ChartChanges(unittest.TestCase):
@@ -62,7 +63,7 @@ class ApplicationChanges(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.app = Path(directory.name)
         notes.git(self.app, "init", "-q")
-        self.first = self.commit({notes.SCHEMA: self.schema(4), "db/sql/cron_jobs.sql": "a",
+        self.first = self.commit({PERMESI: self.schema(4), GENESIS: "-- no revision yet\n", "db/sql/cron_jobs.sql": "a",
                                   f"{notes.MODULE}/main.tf": "a", f"{notes.MODULE}/README.md": "a"})
 
     @staticmethod
@@ -83,11 +84,26 @@ class ApplicationChanges(unittest.TestCase):
         return "\n".join(notes.app_changes(self.app, ("0.7.1", self.first), ("0.7.2", second)))
 
     def test_a_new_schema_revision_needs_the_sql_first(self):
-        text = self.changes({notes.SCHEMA: self.schema(5)})
+        text = self.changes({PERMESI: self.schema(5)})
         self.assertIn("**Apply the Permesi SQL before the new version starts**", text)
         self.assertIn("from revision 4 to 5", text)
         self.assertIn("/blob/0.7.2/SETUP.md#upgrading-the-database", text)
         self.assertIn("The OpenBao module did not change", text)
+        self.assertIn("No Genesis SQL is needed: its schema did not change.", text)
+
+    def test_genesis_says_whether_its_own_database_needs_sql(self):
+        text = self.changes({GENESIS: self.schema(1), "db/sql/upgrade_genesis.sql": "a"})
+        self.assertIn("**Apply the Genesis SQL before the new version starts**: the schema goes from no recorded revision to 1.", text)
+        self.assertIn("No Permesi SQL is needed", text)
+        self.assertNotIn("Other SQL files", text)
+        self.first = notes.git(self.app, "rev-parse", "HEAD").strip()
+        self.assertIn("No Genesis SQL is needed: the schema stays at revision 1.", self.changes({"a": "a"}))
+        self.assertIn("goes from revision 1 to 2", self.changes({GENESIS: self.schema(2)}))
+        with self.assertRaises(ValueError):
+            self.changes({GENESIS: "-- lost its revision\n"})
+
+    def test_a_changed_schema_without_a_revision_is_never_called_unchanged(self):
+        self.assertIn("`01_genesis.sql` changed", self.changes({GENESIS: "-- something else\n"}))
 
     def test_other_sql_and_the_module_are_named(self):
         text = self.changes({"db/sql/cron_jobs.sql": "b", f"{notes.MODULE}/policies/new.hcl": "b"})
@@ -102,7 +118,7 @@ class ApplicationChanges(unittest.TestCase):
     def test_an_unreadable_or_older_schema_is_an_error(self):
         for schema in (self.schema(3), "-- nothing\n", self.schema(5) + self.schema(6)):
             with self.subTest(schema=schema), self.assertRaises(ValueError):
-                self.changes({notes.SCHEMA: schema})
+                self.changes({PERMESI: schema})
 
     def test_a_missing_commit_is_an_error(self):
         with self.assertRaises(subprocess.CalledProcessError):

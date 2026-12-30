@@ -14,13 +14,25 @@ helpers = runpy.run_path(str(Path(__file__).resolve().parents[1] / "verify-runti
 run, require = helpers["run"], helpers["require"]
 
 
+# Genesis up to 0.7.3 looks the client up in a statement of its own. Later ones do it in the
+# statement that stores the receipt.
+LOOKUP = "SELECT id, is_reserved FROM clients%"
+RECEIPT = "INSERT INTO tokens (client_id,%"
+
+
+def costs_nothing_extra(spent, accepted):
+    """Whether only the accepted requests reached the database, each with one receipt."""
+    lookups, receipts = spent
+    return receipts == accepted and lookups in (0, accepted)
+
+
 def measure(kube, pod, namespace, admin, edge):
     sql = kube + ["exec", edge + "-postgresql-0", "-c", "postgresql", "--", "psql", "-X",
                   "-v", "ON_ERROR_STOP=1", "-U", "postgres", "-d", "postgres", "-Atc"]
     run(sql + ["CREATE EXTENSION IF NOT EXISTS pg_stat_statements"])
     def counts():
-        query = """SELECT coalesce(sum(calls) FILTER(WHERE query LIKE 'SELECT id, is_reserved FROM clients%'),0),
-            coalesce(sum(calls) FILTER(WHERE query LIKE 'INSERT INTO tokens (client_id,%'),0)
+        query = f"""SELECT coalesce(sum(calls) FILTER(WHERE query LIKE '{LOOKUP}'),0),
+            coalesce(sum(calls) FILTER(WHERE query LIKE '{RECEIPT}'),0)
             FROM pg_stat_statements WHERE dbid=(SELECT oid FROM pg_database WHERE datname='genesis')"""
         return tuple(map(int, run(sql + [query]).split("|")))
     name = pod["metadata"]["name"]
@@ -70,8 +82,8 @@ def measure(kube, pod, namespace, admin, edge):
                 and accepted <= 1 + int(elapsed), "configured one-request burst and one-per-second rate hold")
         after = counts()
         signatures_done = signatures() - signed
-        require(tuple(a-b for a, b in zip(after, before)) == (accepted, accepted) and signatures_done == accepted,
-                "each success produced one lookup, receipt and signature; all entry rejections added zero")
+        require(costs_nothing_extra(tuple(a-b for a, b in zip(after, before)), accepted) and signatures_done == accepted,
+                "each success produced one receipt, one signature and at most one lookup; all entry rejections added zero")
         deadline = time.monotonic() + 30
         cpu_after = cpu()
         while cpu_after == cpu_before and time.monotonic() < deadline:
@@ -82,7 +94,7 @@ def measure(kube, pod, namespace, admin, edge):
               lookup_calls=after[0]-before[0], receipt_calls=after[1]-before[1], signatures=signatures_done,
               interval_seconds=elapsed, cpu_observation_seconds=time.monotonic()-cpu_start, sampled_cpu_ms=(cpu_after-cpu_before)/1e6)
         print("ENTRY " + json.dumps(measured), flush=True)
-        # A test-owned maintenance transaction holds the first lookup so the rate
+        # A test-owned maintenance transaction holds the first statement so the rate
         # token can refill while the one in-flight slot is still occupied.
         time.sleep(1.1)
         before = counts()
@@ -100,11 +112,11 @@ def measure(kube, pod, namespace, admin, edge):
                     deadline = time.monotonic() + 2
                     while time.monotonic() < deadline:
                         if run(sql + ["SELECT count(*) FROM pg_stat_activity WHERE datname='genesis' "
-                                      "AND wait_event_type='Lock' AND query LIKE 'SELECT id, is_reserved FROM clients%'"]) == "1":
+                                      f"AND wait_event_type='Lock' AND (query LIKE '{LOOKUP}' OR query LIKE '{RECEIPT}')"]) == "1":
                             break
                         time.sleep(.05)
                     else:
-                        raise RuntimeError("could not observe the in-flight lookup")
+                        raise RuntimeError("could not observe the in-flight request")
                     time.sleep(1.1)
                     require(mint(None) == 429 and not pending.done(),
                             "one occupied in-flight slot sheds work even after the rate token refills")
@@ -113,7 +125,7 @@ def measure(kube, pod, namespace, admin, edge):
                     lock.stdin.close()
                 require(pending.result(timeout=5) == 200, "admitted work completed when the maintenance lock released")
         after = counts()
-        require(tuple(a-b for a,b in zip(after, before)) == (1, 1) and signatures()-signed == 1,
+        require(costs_nothing_extra(tuple(a-b for a, b in zip(after, before)), 1) and signatures()-signed == 1,
                 "the concurrency rejection produced zero additional lookups, receipts and signatures")
         measured["refilled_in_flight_rejections"] = 1
         return measured

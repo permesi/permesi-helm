@@ -1,4 +1,5 @@
 """Exercise the actual release transaction, sandbox identity checks and status writer."""
+from contextlib import chdir
 import hashlib
 import json
 import os
@@ -8,12 +9,13 @@ import runpy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 import yaml
 
 from release_fixture import ROOT, SERVICES, validate
-from sandbox_artifact import candidate_artifact, successful_image_attempt, unpack, verify_metadata
+from sandbox_artifact import candidate_artifact, reuse_for_charts, successful_image_attempt, unpack, verify_metadata
 
 
 class ReleaseTransaction(unittest.TestCase):
@@ -133,6 +135,41 @@ class SourceIdentity(unittest.TestCase):
                 archive.writestr("permesi.tar", "partial")
             with self.assertRaisesRegex(ValueError, "three"):
                 unpack(path, "sha256:"+hashlib.sha256(path.read_bytes()).hexdigest(), dest)
+
+    def test_charts_reuses_only_the_paired_sandbox_revision_and_stages_the_download(self):
+        sha = "a" * 40
+        artifact = {"id": 8, "digest": "sha256:" + "b" * 64}
+        env = {"GITHUB_REPOSITORY": "permesi/permesi-helm", "GITHUB_REF": "refs/heads/sandbox",
+               "GITHUB_EVENT_NAME": "push"}
+
+        def transfer(artifact_id, digest, destination):
+            for service in SERVICES:
+                (destination / f"application-{service}.tar").write_text(service)
+
+        with (tempfile.TemporaryDirectory() as directory, chdir(directory), patch.dict(os.environ, env),
+              patch("sandbox_artifact.find_sandbox_artifact", return_value=(31, artifact)) as find,
+              patch("sandbox_artifact.verify_source") as verify,
+              patch("sandbox_artifact.download", side_effect=transfer)):
+            reuse_for_charts(sha)
+            find.assert_called_once_with(sha)
+            verify.assert_called_once_with(artifact, 31, sha, artifact["digest"])
+            self.assertEqual({item.name for item in Path("archives").iterdir()},
+                             {f"application-{service}.tar" for service in SERVICES})
+            with patch.dict(os.environ, {"GITHUB_EVENT_NAME": "pull_request"}):
+                with self.assertRaisesRegex(ValueError, "trusted Helm sandbox"):
+                    reuse_for_charts(sha)
+            find.assert_called_once()
+
+        def interrupted(artifact_id, digest, destination):
+            (destination / "application-permesi.tar").write_text("partial")
+            raise OSError("interrupted download")
+
+        with (tempfile.TemporaryDirectory() as directory, chdir(directory), patch.dict(os.environ, env),
+              patch("sandbox_artifact.find_sandbox_artifact", return_value=(31, artifact)),
+              patch("sandbox_artifact.verify_source"), patch("sandbox_artifact.download", side_effect=interrupted)):
+            with self.assertRaisesRegex(OSError, "interrupted download"):
+                reuse_for_charts(sha)
+            self.assertFalse(Path("archives").exists())
 
     def test_failed_rerun_retains_prior_attested_pair(self):
         recorded = runpy.run_path(str(ROOT / "scripts/ci/last-qualified.py"))["recorded"]

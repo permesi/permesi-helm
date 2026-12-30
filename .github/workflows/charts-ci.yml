@@ -291,6 +291,9 @@ jobs:
     needs: lint
     if: needs.lint.outputs.real_deps_needed == 'true'
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: read
     env:
       # Validate actual release pins on develop and main. Other branches and PR merge refs exercise
       # the explicitly paired application without publishing or trusting PR artifacts.
@@ -325,9 +328,18 @@ jobs:
         with:
           version: v3.16.4
 
+      - name: Reuse verified Permesi sandbox images for the paired revision
+        id: upstream_images
+        if: github.ref == 'refs/heads/sandbox' && github.event_name != 'pull_request'
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_SHA: ${{ steps.fixture.outputs.app_revision }}
+        run: python3 scripts/ci/sandbox_artifact.py reuse-for-charts "$APP_SHA"
+
       - uses: ./application/.github/actions/rust-toolchain
         with:
-          targets: ${{ env.DEVELOPMENT == 'true' && 'x86_64-unknown-linux-musl wasm32-unknown-unknown' || '' }}
+          targets: ${{ env.DEVELOPMENT == 'true' && steps.upstream_images.outcome != 'success' && 'x86_64-unknown-linux-musl wasm32-unknown-unknown' || '' }}
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
@@ -338,18 +350,18 @@ jobs:
             scripts/quickstart/admission -> target
 
       - name: Setup Node for the development frontend
-        if: env.DEVELOPMENT == 'true'
+        if: env.DEVELOPMENT == 'true' && steps.upstream_images.outcome != 'success'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
         with:
           node-version: 24
           package-manager-cache: false
 
       - name: Setup the development MUSL compiler
-        if: env.DEVELOPMENT == 'true'
+        if: env.DEVELOPMENT == 'true' && steps.upstream_images.outcome != 'success'
         uses: ./application/.github/actions/ensure-musl-toolchain
 
       - name: Build revision-bound application images locally
-        if: env.DEVELOPMENT == 'true'
+        if: env.DEVELOPMENT == 'true' && steps.upstream_images.outcome != 'success'
         env:
           APP_SHA: ${{ steps.fixture.outputs.app_revision }}
           DEVELOPMENT_CARGO_TARGET: ${{ github.workspace }}/application/target

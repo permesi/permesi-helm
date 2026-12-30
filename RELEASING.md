@@ -46,10 +46,12 @@ yourself. If a new release comes out before yours, rename the section to its ver
    runs every `just test-k8s` scenario, not only `kubernetes`. The run on `develop` is
    the one that gates the release.
 
-   Charts CI builds the smoke client once and, for development runs, builds the three application
-   images once. The quickstart, custom configuration and packaged stack each run on a separate
-   Kind cluster with the same application revision. Agent scenarios use the same development
-   images. Only pushes save Rust caches. **CI OK** requires the build and every test job to succeed.
+   Charts CI builds the smoke client once. On `sandbox` it reuses the verified Permesi images for
+   the pinned application revision when available. Other development runs and sandbox runs without
+   that artifact build the three images once. The quickstart, custom configuration and packaged
+   stack each run on a separate Kind cluster with the same application revision. Agent scenarios
+   use the same development images. Only pushes save Rust caches. **CI OK** requires the build and
+   every test job to succeed.
 
 4. Wait for **CI OK** on `develop`, then publish.
 

@@ -60,6 +60,36 @@ def candidate_artifact(artifacts, sha, attempt):
     raise ValueError("no application image archive for the passing attempt")
 
 
+def find_sandbox_artifact(sha):
+    if not re.fullmatch(r"[0-9a-f]{40}", sha):
+        raise ValueError("expected the full application commit SHA")
+    runs = api(f"actions/workflows/build.yml/runs?branch=sandbox&head_sha={sha}&per_page=100")
+    for candidate in sorted(runs["workflow_runs"], key=lambda row: row["id"], reverse=True):
+        if candidate["event"] not in ("push", "workflow_dispatch"):
+            continue
+        run_id = candidate["id"]
+        pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
+            f"{API}/actions/runs/{run_id}/jobs?filter=all&per_page=100"]))
+        attempt = successful_image_attempt([job for page in pages for job in page["jobs"]])
+        if attempt:
+            break
+    else:
+        raise ValueError("no successful application CI gates at the requested sandbox revision")
+    records = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
+        f"{API}/actions/runs/{run_id}/artifacts?per_page=100"]))
+    artifact = candidate_artifact([item for page in records for item in page["artifacts"]], sha, attempt)
+    return run_id, artifact
+
+
+def verify_source(artifact, run_id, sha, digest):
+    run = api(f"actions/runs/{run_id}")
+    if (run["path"] != ".github/workflows/build.yml" or run["event"] not in ("push", "workflow_dispatch")
+            or run["head_repository"]["full_name"] != "permesi/permesi"):
+        raise ValueError("unexpected source workflow")
+    metadata = {**run, "repository_id": run["repository"]["id"], "head_repository_id": run["head_repository"]["id"]}
+    verify_metadata(artifact, metadata, sha, digest)
+
+
 def resolve():
     supplied = os.environ.get("ARTIFACT_ID")
     if supplied:
@@ -74,28 +104,9 @@ def resolve():
         if os.environ["GITHUB_REPOSITORY"] != "permesi/permesi-helm" or os.environ["GITHUB_REF"] != "refs/heads/sandbox":
             raise ValueError("chart-only qualification requires the Helm sandbox")
         sha = api("git/ref/heads/sandbox")["object"]["sha"]
-        runs = api(f"actions/workflows/build.yml/runs?branch=sandbox&head_sha={sha}&per_page=100")
-        for candidate in sorted(runs["workflow_runs"], key=lambda row: row["id"], reverse=True):
-            if candidate["event"] not in ("push", "workflow_dispatch"):
-                continue
-            run_id = candidate["id"]
-            pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
-                f"{API}/actions/runs/{run_id}/jobs?filter=all&per_page=100"]))
-            attempt = successful_image_attempt([job for page in pages for job in page["jobs"]])
-            if attempt:
-                break
-        else:
-            raise ValueError("no successful application CI gates at the current sandbox revision")
-        records = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp",
-            f"{API}/actions/runs/{run_id}/artifacts?per_page=100"]))
-        artifact = candidate_artifact([item for page in records for item in page["artifacts"]], sha, attempt)
+        run_id, artifact = find_sandbox_artifact(sha)
         expected = artifact["digest"]
-    run = api(f"actions/runs/{run_id}")
-    if (run["path"] != ".github/workflows/build.yml" or run["event"] not in ("push", "workflow_dispatch")
-            or run["head_repository"]["full_name"] != "permesi/permesi"):
-        raise ValueError("unexpected source workflow")
-    metadata = {**run, "repository_id": run["repository"]["id"], "head_repository_id": run["head_repository"]["id"]}
-    verify_metadata(artifact, metadata, sha, expected)
+    verify_source(artifact, run_id, sha, expected)
     with open(os.environ["GITHUB_OUTPUT"], "a") as out:
         for key, value in {"app_sha": sha, "helm_sha": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
                            "artifact_id": artifact["id"], "artifact_digest": artifact["digest"]}.items():
@@ -115,15 +126,41 @@ def unpack(path, digest, destination):
                 shutil.copyfileobj(source, output)
 
 
+def download(artifact_id, digest, destination):
+    with tempfile.TemporaryDirectory() as directory:
+        bundle = Path(directory) / "artifact.zip"
+        with bundle.open("wb") as output:
+            subprocess.run(["gh", "api", f"{API}/actions/artifacts/{int(artifact_id)}/zip"],
+                           stdout=output, check=True)
+        unpack(bundle, digest, destination)
+
+
+def reuse_for_charts(sha):
+    if (os.environ["GITHUB_REPOSITORY"] != "permesi/permesi-helm" or
+            os.environ["GITHUB_REF"] != "refs/heads/sandbox" or
+            os.environ["GITHUB_EVENT_NAME"] not in ("push", "workflow_dispatch")):
+        raise ValueError("OCI artifact reuse requires a trusted Helm sandbox run")
+    run_id, artifact = find_sandbox_artifact(sha)
+    digest = artifact["digest"]
+    verify_source(artifact, run_id, sha, digest)
+    # Keep the fallback build's output path free unless all archives verify.
+    with tempfile.TemporaryDirectory(dir=Path.cwd()) as directory:
+        staged = Path(directory) / "archives"
+        staged.mkdir()
+        download(artifact["id"], digest, staged)
+        staged.rename("archives")
+    print(f"Reused application OCI artifact {artifact['id']} from run {run_id} at {sha}")
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["resolve"]:
         resolve()
     elif sys.argv[1:] == ["download"]:
-        with tempfile.TemporaryDirectory() as directory:
-            bundle = Path(directory) / "artifact.zip"
-            with bundle.open("wb") as output:
-                subprocess.run(["gh", "api", f'{API}/actions/artifacts/{int(os.environ["ARTIFACT_ID"])}/zip'],
-                               stdout=output, check=True)
-            unpack(bundle, os.environ["ARTIFACT_DIGEST"], Path("archives"))
+        download(os.environ["ARTIFACT_ID"], os.environ["ARTIFACT_DIGEST"], Path("archives"))
+    elif len(sys.argv) == 3 and sys.argv[1] == "reuse-for-charts":
+        try:
+            reuse_for_charts(sys.argv[2])
+        except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError, zipfile.BadZipFile) as error:
+            raise SystemExit(f"Application OCI artifact unavailable: {error}") from None
     else:
-        raise SystemExit("expected resolve or download")
+        raise SystemExit("expected resolve, download, or reuse-for-charts <app-sha>")

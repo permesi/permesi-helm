@@ -84,7 +84,7 @@ remains recommended when certificate rendering is required.
 | `openbao.kubernetes.role` | `""` | required service-specific OpenBao Kubernetes role |
 | `openbao.kubernetes.tokenPath` | `/var/run/secrets/openbao-native/token` | normalized absolute file path in a dedicated non-root directory |
 | `openbao.kubernetes.audience` | `openbao` | nonblank; must match the OpenBao role |
-| `openbao.kubernetes.tokenExpirationSeconds` | `86400` | requested JWT lifetime, integer `600..86400`; more than five times the role's `token_max_ttl` |
+| `openbao.kubernetes.tokenExpirationSeconds` | `86400` | requested JWT lifetime, integer `600..86400`; at least ten times the role's `token_ttl` |
 
 ```yaml
 openbao:
@@ -111,9 +111,10 @@ Inline/Secret AppRole credentials, wrapped tokens, OpenBao ESO credential source
 and conflicting authentication `extraEnv` entries are rejected. Set individual
 permitted variables with `extraEnv[].valueFrom` to read a Secret or ConfigMap.
 Permesi rejects bulk `extraEnvFrom` imports because Helm cannot validate which
-authentication or SMTP trust settings they supply. Token renewal failure stops/drains the service; a
-supervisor restart re-reads the JWT, logs in and acquires new DB credentials.
-There is no hot token swap or auth-mode fallback.
+authentication or SMTP trust settings they supply. Before its token reaches
+the maximum age, or when renewing it keeps failing, the service re-reads the JWT, logs in
+and replaces its token and DB credentials while running. If that fails too, it drains and
+stops, and its supervisor restarts it. There is no auth-mode fallback.
 
 ## OpenBao Agent (managed sidecar, opt-in)
 
@@ -129,7 +130,7 @@ destinations.
 | `openbao.agent.address` | `""` | required HTTP(S) OpenBao origin when enabled |
 | `openbao.agent.image.{repository,tag,digest,pullPolicy}` | `docker.io/openbao/openbao`, `2.7.4`, pinned digest, `IfNotPresent` | must be an `*/openbao` repository with a digest |
 | `openbao.agent.auth.method` | `kubernetes` | `kubernetes` (recommended) or `approle` (optional) |
-| `openbao.agent.auth.{mount,role,audience,tokenExpirationSeconds}` | `kubernetes`, required role, `openbao`, `86400` | `kubernetes` only; projected token audience must match the OpenBao role, and the lifetime must be more than five times its `token_max_ttl` |
+| `openbao.agent.auth.{mount,role,audience,tokenExpirationSeconds}` | `kubernetes`, required role, `openbao`, `86400` | `kubernetes` only; projected token audience must match the OpenBao role, and the lifetime must be at least ten times its `token_ttl` |
 | `openbao.agent.auth.approle.roleId.{existingSecret,existingConfigMap,key}` | `""` / `""` / `role_id` | RoleID of `permesi-agent`; set exactly one source |
 | `openbao.agent.auth.approle.issuer.roleId.{existingSecret,existingConfigMap,key}` | `""` / `""` / `role_id` | RoleID of `permesi-agent-secret-id-issuer`; set exactly one source |
 | `openbao.agent.auth.approle.delivery.image.{repository,tag,digest,pullPolicy}` | `docker.io/library/python`, `3.14-alpine`, pinned digest, `IfNotPresent` | needs `sh` and Python 3 |

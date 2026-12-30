@@ -393,7 +393,7 @@ pg_cron-capable deployment if you use the canonical scheduled jobs (`cron_jobs.s
   superuser privileges.
 - OpenBao's database roles use `CREATE ROLE ... LOGIN ... VALID UNTIL` (creation),
   `ALTER ROLE ... VALID UNTIL` (renewal), and terminate-sessions → revoke-membership
-  → drop-role (revocation). Default TTL 1h / max 4h.
+  → drop-role (revocation). Default TTL 2h / max 24h.
 
 ### 2.1 Prepare the bootstrap credentials
 
@@ -852,35 +852,36 @@ bao write auth/kubernetes/role/permesi \
   bound_service_account_namespaces="permesi" \
   audience="openbao" \
   token_policies="permesi-agent,permesi" token_type=service token_no_default_policy=true \
-  token_ttl="1h" \
-  token_max_ttl="4h"
+  token_ttl="2h" \
+  token_max_ttl="24h"
 
 bao write auth/kubernetes/role/genesis \
   bound_service_account_names="permesi-genesis" \
   bound_service_account_namespaces="permesi" \
   audience="openbao" \
   token_policies="genesis-agent,genesis" token_type=service token_no_default_policy=true \
-  token_ttl="1h" \
-  token_max_ttl="4h"
+  token_ttl="2h" \
+  token_max_ttl="24h"
 ```
 
 > The ServiceAccount names are release-dependent: a release named `permesi`
 > renders `permesi` (permesi chart) and `permesi-genesis` (genesis chart). Adjust
 > to your `fullnameOverride`/`nameOverride`. Request renewable **service** tokens
-> (TTL 1h / max TTL 4h), not nonrenewable batch tokens.
+> (TTL 2h / max TTL 24h), not nonrenewable batch tokens.
 
-**Keep the ServiceAccount token valid for longer than the OpenBao token.** OpenBao stores
-the ServiceAccount token from the login and checks it again at every renewal. Once that
-token has expired, renewals fail, the Agent logs in again, and the service restarts.
-Kubernetes replaces a projected token only after 80% of its lifetime, so a login may use
+**Keep the ServiceAccount token valid for longer than an OpenBao token without renewal.**
+OpenBao stores the ServiceAccount token from the login and checks it again at every renewal.
+Once that token has expired, renewals fail. The Agent, or with native login the service, then
+logs in again, also before the OpenBao token reaches its `token_max_ttl`. Nothing restarts, but
+every such login also creates a new database login. Kubernetes replaces a projected token only after 80% of its lifetime, so a login may use
 one with a fifth of its life left:
 
-`tokenExpirationSeconds` / 5 must be greater than `token_max_ttl` (in seconds).
+`tokenExpirationSeconds` / 5 should be at least twice the `token_ttl` (in seconds).
 
-The charts request 86400 seconds (24 hours), which leaves at least 4.8 hours and covers a
-`token_max_ttl` of 4 hours. If you raise `token_max_ttl`, raise the request too; native
-login (§3.10) accepts at most 86400. An API server with a lower
-`--service-account-max-token-expiration` shortens the token; then lower `token_max_ttl`.
+The charts request 86400 seconds (24 hours), which leaves at least 4.8 hours and suits a
+`token_ttl` of 2 hours. Native login (§3.10) accepts at most 86400. An API server with a lower
+`--service-account-max-token-expiration` shortens the token; then lower `token_ttl`, but not
+below one hour.
 
 The default was 3600 until chart 0.7.6. If your values set `tokenExpirationSeconds: 3600`, or
 you upgrade with `--reuse-values`, set it to `86400`. A longer token stays useful to a
@@ -954,7 +955,7 @@ for service in permesi genesis; do
     creation_statements="CREATE ROLE \"{{name}}\" WITH LOGIN ${limit}PASSWORD '{{password}}' VALID UNTIL '{{expiration}}'; GRANT ${service}_runtime TO \"{{name}}\";" \
     renew_statements="ALTER ROLE \"{{name}}\" WITH VALID UNTIL '{{expiration}}';" \
     revocation_statements="SELECT pg_terminate_backend(pg_stat_activity.pid) FROM pg_stat_activity WHERE pg_stat_activity.usename = '{{name}}'; REVOKE ${service}_runtime FROM \"{{name}}\"; DROP ROLE IF EXISTS \"{{name}}\";" \
-    default_ttl=1h max_ttl=4h >/dev/null
+    default_ttl=2h max_ttl=24h >/dev/null
 done
 ```
 
@@ -1197,13 +1198,15 @@ endpoint (`.../v1/auth/approle/login`) in `openbao.url`.
 bao auth enable approle
 bao write auth/approle/role/permesi \
   token_policies="permesi" token_no_default_policy=true \
-  token_ttl=1h token_max_ttl=4h secret_id_num_uses=1 secret_id_ttl=1h bind_secret_id=true
+  token_period=2h secret_id_num_uses=1 secret_id_ttl=1h bind_secret_id=true
 bao write auth/approle/role/genesis \
   token_policies="genesis" token_no_default_policy=true \
-  token_ttl=1h token_max_ttl=4h secret_id_num_uses=1 secret_id_ttl=1h bind_secret_id=true
+  token_period=2h secret_id_num_uses=1 secret_id_ttl=1h bind_secret_id=true
 ```
 
-AppRole SecretIDs are single-use with a 1-hour TTL by default: use Agent mode for
+Without the Agent, the service logs in only once, so its token has a period instead of a
+maximum age: it lasts while the service renews it. AppRole SecretIDs are single-use with a
+1-hour TTL by default: use Agent mode for
 multi-replica, restart-safe deployments. Section 4.5 covers AppRole login with the
 Agent, which keeps those limits.
 
@@ -1249,10 +1252,10 @@ any imported Genesis ConfigMap or Secret before enabling native mode.
 No TokenReview permission belongs on the application SA.
 
 Authentication reads the JWT and POSTs `{role,jwt}` to
-`/v1/auth/<authMount>/login`; the token must be renewable. Reauthentication is
-**restart-based**: renewal failure drains/stops the process; its supervisor
-restarts, reads the current JWT and reacquires token/DB credentials. No hot token
-swap or fallback is implemented. Mount native OpenBao transport CA trust in the
+`/v1/auth/<authMount>/login`; the token must be renewable. Before that token
+reaches its maximum age, or when renewing it keeps failing, the service reads the
+current JWT, logs in again and replaces its token and DB credentials while running.
+If that fails too, it drains and stops, and its supervisor restarts it. Mount native OpenBao transport CA trust in the
 application image/trust bundle; `openbao.agent.ca` applies only to Agent.
 
 ---
@@ -1340,8 +1343,9 @@ during an independent sidecar restart.
 **Certificate renewal time.** `openbao.agent.pki.renewalThreshold` has no effect on
 the TLS certificate, with either login method. `pkiCert` waits for about 90 % of the
 time the certificate has *left*, and starts again after each Agent login. The Agent
-logs in again at least every four hours, so by that formula a 24-hour certificate is
-renewed with roughly 13 to 35 minutes left. Set certificate alerts below that range.
+logs in again about once a day, so by that formula a 24-hour certificate is usually renewed
+with one to three hours left. When a login falls shortly before that moment, it can be as
+little as 12 minutes. Set certificate alerts below that.
 
 ### 4.4 Production HTTPS
 
@@ -1381,13 +1385,13 @@ create it, because that would need a permanent credential in the cluster.
 | Event | Who acts |
 |---|---|
 | Application restart | nobody; the Agent keeps its token |
-| Agent restart, or its four-hour token cap | the delivery sidecar, within seconds |
+| Agent restart, or its 24-hour token cap | the delivery sidecar, within seconds |
 | New, replaced or added pod | **bootstrap automation; the pod waits in `Init`** |
 | Issuer Agent restart, or its 24-hour token cap | **bootstrap automation; the services keep running** |
 
 If the automation stops, new pods cannot start. Running pods continue until their
-issuer reaches its 24-hour cap, then for the rest of the Agent's token, at most four
-hours.
+issuer reaches its 24-hour cap, then for the rest of the Agent's token, at most
+another 24 hours.
 
 1. Apply the application's OpenTofu module at the tag that matches the chart. Its PKI
    roles allow only `auth.permesi.localhost` and `genesis.permesi.localhost` by default.
@@ -1627,10 +1631,10 @@ the original client address, use an L7 edge that terminates TLS, overwrites
 
 ### 7.3 DB lease fail-closed recovery
 
-DB lease renewal is owned by the application; renewal failure shuts the pod down
-fail-closed so a replacement pod re-acquires fresh credentials. If a DB lease
-expires or its parent token is revoked, restart/re-login may still be required —
-the Agent does not repair an existing pool automatically. See
+The application renews its DB lease and replaces it while running, before the lease or the
+token that owns it reaches its maximum age. Only when neither works, it shuts the pod down
+fail-closed so a replacement pod acquires fresh credentials. A revoked lease or parent token
+still means a restart. See
 `docs/operations.md` for recovery steps.
 
 ### 7.4 Schema upgrades and backup/rollback

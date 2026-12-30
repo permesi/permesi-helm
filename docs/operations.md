@@ -54,15 +54,14 @@ genesis:
 The application logs in on every startup and cannot reuse a consumed one-use
 credential. The application's OpenTofu module
 (`openbao/contrib/opentofu/approle.tf`) sets `secret_id_num_uses = 1` and a
-one-hour SecretID TTL (`secret_id_ttl = 3600`); tokens themselves expire at
-`token_ttl = 3600` with `token_max_ttl = 14400`. Renewal failure shuts the pod
-down so it can re-login (`crates/service_utils/src/openbao/renew.rs`), and the
-process requests that restart itself one minute before a token or lease reaches
-its max TTL.
+one-hour SecretID TTL (`secret_id_ttl = 3600`). The token of a login without the
+Agent has a period of two hours and no maximum age, so the running service keeps
+it by renewing it. When renewing keeps failing, the process stops one minute
+before its credentials end, so that it can log in again.
 
 Credentials must therefore remain valid for **every future pod start**, not just
 the current rollout: restarts, rescheduling, scale-out, and the re-login that
-follows a token `max_ttl` expiry or renewal failure. Pick **one** of:
+follows a renewal failure. Pick **one** of:
 
 - **OpenBao Agent (recommended).** Use the chart-managed Agent sidecar
   (`openbao.agent.enabled: true`). It authenticates via Kubernetes auth, or AppRole
@@ -92,8 +91,9 @@ tokens only for a single initial bootstrap, never as steady-state HA credentials
 
 The application always replaces DSN credentials with OpenBao-issued ones from
 fixed paths `/v1/database/creds/permesi` and `/v1/database/creds/genesis`
-(`crates/service_utils/src/openbao/database.rs`). Renewal failure triggers a
-deliberate restart so the pod re-acquires fresh credentials. The DSN Secret can
+(`crates/service_utils/src/openbao/database.rs`). It renews them and
+replaces them while running; only when both keep failing does the pod restart
+to acquire fresh ones. The DSN Secret can
 therefore carry a placeholder username/password; only host/port/database and TLS
 options matter.
 
@@ -164,12 +164,12 @@ references. Genesis supports `extraEnvFrom`; remove AppRole credential variables
 from any Genesis imports before cutover. The application rejects
 native-mode credential conflicts rather than falling back.
 
-Reauthentication is restart-based, not a shared hot-swapped token session.
-After token/DB renewal failure the process drains/stops. Once OpenBao/reviewer/DB
+The process logs in again while it runs, with the latest projected JWT, before its
+token reaches the maximum age or when renewing it keeps failing. If that fails until
+its credentials are about to end, the process drains and stops. Once OpenBao/reviewer/DB
 dependencies are healthy, let the Deployment restart the process or explicitly
 roll the affected Deployment; it reads the latest projected JWT and reacquires
-credentials. Do not assume replacing a JWT repairs an already-issued token or DB
-pool. Standalone native login/renewal was exercised in the application milestone;
+credentials. A revoked token or DB login still needs that restart. Standalone native login/renewal was exercised in the application milestone;
 full native-auth supervisor/DB recovery is not claimed by the Agent quickstart.
 
 ## 3. TLS

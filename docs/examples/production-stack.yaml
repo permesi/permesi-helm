@@ -70,6 +70,9 @@ permesi:
     credentialSource: openbao
 
   extraEnv:
+    # Up to 8 pods in an update, with 5 connections each: 40 of the 48 the database allows.
+    - name: PERMESI_DB_MAX_CONNECTIONS
+      value: "4"
     # Narrow trusted-proxy CIDRs (your ingress pods only). The edge MUST
     # overwrite X-Real-IP; never trust 0.0.0.0/0.
     - name: PERMESI_AUTH_TRUSTED_PROXIES
@@ -213,6 +216,9 @@ genesis:
       secretKey: secret_id
 
   extraEnv:
+    # Up to 5 pods in an update, with 5 connections each: 25 of the 32 the database allows.
+    - name: GENESIS_DB_MAX_CONNECTIONS
+      value: "4"
 
   extraVolumes:
     - name: db-ca
@@ -230,7 +236,7 @@ genesis:
   autoscaling:
     enabled: true
     minReplicas: 2
-    maxReplicas: 6
+    maxReplicas: 4
 
   podDisruptionBudget:
     enabled: true

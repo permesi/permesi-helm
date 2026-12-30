@@ -1704,12 +1704,13 @@ the same address, CA, login mount and audience.
    kubectl -n permesi create configmap postgres-ca-public --from-file=ca.pem=/path/to/ca.crt
    ```
 
-   With `--wait` or `--wait-for-jobs`, give Helm more time than the upgrade needs, for example
-   `--timeout 30m`. If Helm gives up first, the Job goes on.
+   To let Helm wait for the Job too, use `--wait --wait-for-jobs` together, with more time than the
+   upgrade needs, for example `--timeout 30m`. If Helm gives up first, the Job goes on.
 
 4. Follow it: `kubectl -n permesi logs -f -l app.kubernetes.io/name=permesi-upgrade -c upgrade`. It ends
    with `The Permesi database is up to date.`
-5. Set `schemaUpgrade.enabled` to `false` again. While it is on, every change of the pods stops all
+5. When `kubectl -n permesi get jobs -l app.kubernetes.io/name=permesi-upgrade` shows it as complete, set
+   `schemaUpgrade.enabled` to `false` again. While it is on, every change of the pods stops all
    replicas first instead of replacing them one by one. Turning it off restarts nothing.
 
 A NetworkPolicy that isolates the namespace must let pods with the label

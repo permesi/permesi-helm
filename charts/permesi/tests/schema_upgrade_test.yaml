@@ -191,3 +191,31 @@ tests:
   asserts:
   - failedTemplate:
       errorPattern: requires database.allowUnverifiedTls
+- it: refuses to log in without TLS
+  template: schema-upgrade.yaml
+  set:
+    openbao.agent.address: http://openbao.example.test:8200
+  asserts:
+  - failedTemplate:
+      errorPattern: needs an https:// address
+- it: refuses the default ServiceAccount
+  template: schema-upgrade.yaml
+  set:
+    schemaUpgrade.serviceAccount.name: default
+  asserts:
+  - failedTemplate:
+      errorPattern: must be the exact name
+- it: refuses a name that only looks different
+  template: schema-upgrade.yaml
+  set:
+    schemaUpgrade.serviceAccount.name: "permesi "
+  asserts:
+  - failedTemplate:
+      errorPattern: must be the exact name
+- it: refuses an image that can change
+  template: schema-upgrade.yaml
+  set:
+    schemaUpgrade.image.digest: ""
+  asserts:
+  - failedTemplate:
+      errorPattern: requires pinned images

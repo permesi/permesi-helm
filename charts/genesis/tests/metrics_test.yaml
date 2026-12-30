@@ -16,9 +16,10 @@ set:
       matchLabels:
         kubernetes.io/metadata.name: monitoring
 tests:
-- it: are off by default
+- it: can be turned off
   set:
     metrics.enabled: false
+    metrics.podMonitor.enabled: false
   asserts:
   - hasDocuments:
       count: 0
@@ -62,9 +63,9 @@ tests:
       path: spec.ports
       count: 1
     template: service.yaml
-  - notEqual:
+  - equal:
       path: spec.ports[0].targetPort
-      value: metrics
+      value: https
     template: service.yaml
 - it: are open to the collector only, while the service stays reachable
   template: networkpolicy.yaml
@@ -117,3 +118,96 @@ tests:
   - equal:
       path: spec.podMetricsEndpoints[0].port
       value: metrics
+- it: open nothing else when the service listens on a socket
+  template: networkpolicy.yaml
+  set:
+    config.socketPath: /run/genesis/genesis.sock
+    service.enabled: false
+    ingress.enabled: false
+  asserts:
+  - lengthEqual:
+      path: spec.ingress
+      count: 1
+  - equal:
+      path: spec.ingress[0].ports[0].port
+      value: 9900
+- it: refuse the port of the service
+  template: deployment.yaml
+  set:
+    metrics.port: 8080
+  asserts:
+  - failedTemplate:
+      errorPattern: must not be config.port
+- it: refuse another port of the service in extraEnv
+  template: deployment.yaml
+  set:
+    extraEnv:
+    - name: GENESIS_PORT
+      value: "8443"
+  asserts:
+  - failedTemplate:
+      errorPattern: use config.port and the metrics values
+- it: refuse an address in extraEnv, which no policy would cover
+  template: deployment.yaml
+  set:
+    metrics.enabled: false
+    extraEnv:
+    - name: GENESIS_METRICS_ADDR
+      value: "[::]:9899"
+  asserts:
+  - failedTemplate:
+      errorPattern: use config.port and the metrics values
+- it: refuse a rule for every port
+  template: deployment.yaml
+  set:
+    networkPolicy.enabled: true
+    networkPolicy.ingress:
+      - from:
+        - podSelector: {}
+  asserts:
+  - failedTemplate:
+      errorPattern: rule needs ports
+- it: refuse a range of ports that holds theirs
+  template: deployment.yaml
+  set:
+    networkPolicy.enabled: true
+    networkPolicy.ingress:
+      - from:
+        - podSelector: {}
+        ports:
+        - port: 8080
+          endPort: 10000
+  asserts:
+  - failedTemplate:
+      errorPattern: must not open metrics.port
+- it: accept a rule for the port of the service
+  template: networkpolicy.yaml
+  set:
+    networkPolicy.enabled: true
+    networkPolicy.ingress:
+      - from:
+        - podSelector: {}
+        ports:
+        - port: 8080
+  asserts:
+  - lengthEqual:
+      path: spec.ingress
+      count: 2
+- it: refuse a PodMonitor without metrics
+  template: deployment.yaml
+  set:
+    metrics.enabled: false
+    metrics.podMonitor.enabled: true
+  asserts:
+  - failedTemplate:
+      errorPattern: requires metrics.enabled
+- it: refuse a misspelled selector
+  template: deployment.yaml
+  set:
+    metrics.from:
+    - namespaceSelector:
+        matchLabel:
+          name: monitoring
+  asserts:
+  - failedTemplate:
+      errorPattern: matchLabel

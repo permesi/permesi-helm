@@ -480,7 +480,27 @@
         "enabled": {"type": "boolean"},
         "address": {"type": "string", "enum": ["[::]", "0.0.0.0"]},
         "port": {"type": "integer", "minimum": 1024, "maximum": 65535},
-        "from": {"type": "array", "items": {"type": "object", "minProperties": 1}},
+        "from": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "minProperties": 1,
+            "additionalProperties": false,
+            "properties": {
+              "namespaceSelector": {"$ref": "#/definitions/labelSelector"},
+              "podSelector": {"$ref": "#/definitions/labelSelector"},
+              "ipBlock": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["cidr"],
+                "properties": {
+                  "cidr": {"type": "string", "minLength": 1},
+                  "except": {"type": "array", "items": {"type": "string"}}
+                }
+              }
+            }
+          }
+        },
         "podMonitor": {
           "type": "object",
           "additionalProperties": false,
@@ -540,6 +560,14 @@
     }
   },
   "definitions": {
+    "labelSelector": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "matchLabels": {"type": "object", "additionalProperties": {"type": "string"}},
+        "matchExpressions": {"type": "array", "items": {"type": "object"}}
+      }
+    },
     "envSource": {
       "type": "object",
       "additionalProperties": false,

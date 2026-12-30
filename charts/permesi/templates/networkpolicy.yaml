@@ -32,7 +32,8 @@ spec:
   {{- end }}
 {{- else if (.Values.metrics).enabled }}
 ---
-# Closes only the metrics to everybody else. The service stays reachable as without a policy.
+# Closes only the metrics to everybody else. The service stays reachable for all, also in a namespace
+# where another policy closes it; use networkPolicy there.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -46,8 +47,10 @@ spec:
   policyTypes:
     - Ingress
   ingress:
+    {{- if not .Values.config.socketPath }}
     - ports:
         - port: {{ .Values.config.port }}
           protocol: TCP
+    {{- end }}
     {{- include "permesi.metricsIngress" . | nindent 4 }}
 {{- end }}

@@ -256,12 +256,13 @@ server keep their own log formats.
 - Run `replicaCount: 2` (or more) with a PDB (`minAvailable: 1`) and HPA
   (`minReplicas: 2`). `replicas` is omitted from the Deployment when HPA is
   enabled.
-- Budget the database connections for the **most replicas plus one** for a rolling
-  update, not for the usual number. Each replica opens up to `db-max-connections`
+- Budget the database connections for the **most replicas during a rolling update**, not
+  for the usual number: Kubernetes starts a quarter more, rounded up, so 6 replicas become
+  8 for a while. Pods that are still ending come on top. Each replica opens up to `db-max-connections`
   (default 10), and one more for a moment while it replaces its login, about once a day.
   The database itself has a limit for all replicas together, set by the bootstrap SQL:
   48 for Permesi and 32 for Genesis. So keep
-  `(maxReplicas + 1) × (db-max-connections + 1)` below it, with some room for OpenBao.
+  `(maxReplicas + maxReplicas / 4, rounded up) × (db-max-connections + 1)` below it, with some room for OpenBao.
   With the defaults that fits 3 replicas of Permesi (44) and 1 of Genesis (22), if each
   uses all its connections. Before you let the HPA add more, either lower
   `PERMESI_DB_MAX_CONNECTIONS` and `GENESIS_DB_MAX_CONNECTIONS` in `extraEnv`, or raise the

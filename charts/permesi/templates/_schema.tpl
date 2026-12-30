@@ -86,6 +86,16 @@ BAO_TOKEN=$(cat /login/token) bao token revoke -self || echo "The login stays va
 {{- if not (regexMatch "^https?://" (include "permesi.schemaOpenbaoAddress" $)) -}}
 {{- fail "permesi: schemaUpgrade.enabled needs the address of OpenBao: set openbao.agent.address, or an http(s) openbao.url without the Agent" -}}
 {{- end -}}
+{{- if and (hasPrefix "http://" (include "permesi.schemaOpenbaoAddress" $)) (not $.Values.openbao.allowInsecureHttp) -}}
+{{- fail "permesi: schemaUpgrade.enabled needs an https:// address of OpenBao, or openbao.allowInsecureHttp for development" -}}
+{{- end -}}
+{{- if or (empty .image.digest) (empty $agent.image.digest) -}}
+{{- fail "permesi: the schema upgrade requires pinned images: set schemaUpgrade.image.digest and openbao.agent.image.digest" -}}
+{{- end -}}
+{{- $account := include "permesi.schemaServiceAccountName" $ -}}
+{{- if or (ne $account (trim $account)) (eq $account "default") -}}
+{{- fail "permesi: schemaUpgrade.serviceAccount.name must be the exact name of an account of its own, not default" -}}
+{{- end -}}
 {{- if and (ne .database.sslmode "verify-full") (not $.Values.database.allowUnverifiedTls) -}}
 {{- fail "permesi: schemaUpgrade.database.sslmode other than verify-full requires database.allowUnverifiedTls" -}}
 {{- end -}}

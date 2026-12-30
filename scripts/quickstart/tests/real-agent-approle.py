@@ -514,8 +514,8 @@ def scenario_kubernetes(stack):
     # after that the Agent logs in again, and nothing restarts.
     for service in SERVICES:
         term = int(stack.bao("read", "-field=token_ttl", f"auth/kubernetes/role/{service}-agent"))
-        check(term > 0 and all(stack.login_token_life(pod) / 5 >= 2 * term for pod in stack.pods(service)),
-              f"the last fifth of the {service} login token's life covers two terms of the module's token_ttl")
+        check(term >= 3600 and all(stack.login_token_life(pod) / 5 >= 2 * term for pod in stack.pods(service)),
+              f"the module's token_ttl for {service} is an hour or more, and the last fifth of the login token's life covers two")
     victims = [stack.pods(service)[0] for service in SERVICES]
     names, logins = [pod["metadata"]["name"] for pod in victims], stack.logins()
     for pod in victims:

@@ -68,6 +68,9 @@ permesi:
     credentialSource: openbao
 
   extraEnv:
+    # Up to 8 pods in an update, with 5 connections each: 40 of the 48 the database allows.
+    - name: PERMESI_DB_MAX_CONNECTIONS
+      value: "4"
 
   extraVolumes:
     - name: db-ca
@@ -223,6 +226,9 @@ genesis:
         renewalThreshold: 0.8
 
   extraEnv:
+    # Up to 5 pods in an update, with 5 connections each: 25 of the 32 the database allows.
+    - name: GENESIS_DB_MAX_CONNECTIONS
+      value: "4"
 
   extraVolumes:
     - name: db-ca
@@ -240,7 +246,7 @@ genesis:
   autoscaling:
     enabled: true
     minReplicas: 2
-    maxReplicas: 6
+    maxReplicas: 4
 
   podDisruptionBudget:
     enabled: true

@@ -265,7 +265,8 @@ metrics:
   port: 9900
   # Required. Who may read them, as in the `from` of a NetworkPolicy. For example the namespace of
   # Prometheus: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
-  # The network of the cluster has to enforce network policies.
+  # The network of the cluster has to enforce network policies. Without networkPolicy.enabled the
+  # service itself stays reachable for everybody, also where another policy closes the namespace.
   from: []
   podMonitor:
     # Needs the Prometheus Operator.

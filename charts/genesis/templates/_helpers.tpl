@@ -151,6 +151,7 @@ false
 
 {{- define "genesis.validateValues" -}}
 {{- include "genesis.validateOpenbaoAuth" . -}}
+{{- include "genesis.validateMetrics" . -}}
 {{- /* Each names this instance, so none has a default. */ -}}
 {{- if not .Values.admission.issuer -}}
 {{- fail "genesis: admission.issuer is required" -}}

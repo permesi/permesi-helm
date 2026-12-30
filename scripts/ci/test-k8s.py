@@ -272,9 +272,8 @@ def main():
             checkout, commit = application(args, work)
             if "upgrade" in args.scenarios and not (checkout / "openbao/contrib/opentofu/upgrade.tf").is_file():
                 # It came with 0.7.3. A released application older than that cannot have it.
-                version = re.search(r'^appVersion: "?(\d+)\.(\d+)\.(\d+)', (ROOT / "charts/permesi/Chart.yaml").read_text(), re.M)
-                before = version and tuple(map(int, version.groups())) < (0, 7, 3)
-                if not before and os.environ.get("DEVELOPMENT") != "true":
+                version = re.search(r'^version = "(\d+)\.(\d+)\.(\d+)', (checkout / "Cargo.toml").read_text(), re.M)
+                if not version or tuple(map(int, version.groups())) >= (0, 7, 3):
                     raise RuntimeError("the application revision has no login for the upgrade Job")
                 say("SKIP upgrade: the application revision has no login for the Job")
                 args.scenarios.remove("upgrade")

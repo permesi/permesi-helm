@@ -7,6 +7,13 @@ under "Before you upgrade", together with the SQL and the OpenBao module that it
 Contributors: when a change breaks values that work with the latest release, add the section
 `## Upgrading from X.Y.Z` with that release's version. `just test` and CI refuse the change without it.
 
+## Upgrading from 0.7.18
+
+- Permesi 0.7.3 does not start with `PERMESI_EMAIL_METRICS_ADDR`. If you have it in `extraEnv`, remove it and use the
+  `metrics` values, which also cover the mail numbers. The chart refuses it.
+- The charts also refuse `PERMESI_PORT`, `GENESIS_PORT`, `PERMESI_METRICS_ADDR` and `GENESIS_METRICS_ADDR` in
+  `extraEnv`. Use `config.port` and the `metrics` values.
+
 ## Upgrading from 0.7.15
 
 The charts no longer assume the names of an instance. Set yours:

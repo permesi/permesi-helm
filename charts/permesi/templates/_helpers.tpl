@@ -116,6 +116,7 @@ false
 
 {{- define "permesi.validateValues" -}}
 {{- include "permesi.validateOpenbaoAuth" . -}}
+{{- include "permesi.validateMetrics" . -}}
 {{- /* Each names this instance, so none has a default. */ -}}
 {{- if not .Values.admission.issuer -}}
 {{- fail "permesi: admission.issuer is required" -}}

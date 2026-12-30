@@ -6,10 +6,10 @@ replicaCount: 2
 
 image:
   repository: ghcr.io/permesi/web
-  tag: 0.7.3
+  tag: 0.7.4
   # Optional sha256:<64 hex> digest. When set it replaces the tag in the
   # image reference (repository@digest); clear it when changing the tag.
-  digest: "sha256:32a3e53bb981f03e7cd65eef0155ec7f6856ef4f9b59c3eed125592544d62ece"
+  digest: "sha256:9ebe884a0cc21cfcb559022510ba69fd3ad9eaa7330b2de3a1149cf7ed5a4a11"
   pullPolicy: IfNotPresent
 imagePullSecrets: []
 

@@ -114,7 +114,7 @@ jobs:
         run: python3 -c 'import sys; assert sys.version_info[:2] == (3, 12), sys.version'
 
       - name: Install helm-unittest plugin
-        run: helm plugin install https://github.com/helm-unittest/helm-unittest --version v0.8.2
+        run: bash .github/scripts/install-helm-unittest.sh
 
       - name: Test chart consumer contracts
         run: |
@@ -361,9 +361,11 @@ jobs:
           mkdir -p archives
           install -m 0755 scripts/quickstart/admission/target/release/quickstart-admission archives/
 
+      - name: Install helm-unittest plugin
+        run: bash .github/scripts/install-helm-unittest.sh
+
       - name: Validate quickstart chart contracts
         run: |
-          helm plugin install https://github.com/helm-unittest/helm-unittest --version v0.8.2
           helm lint scripts/quickstart/chart --set acknowledgeDevelopment=true
           helm unittest scripts/quickstart/chart
 

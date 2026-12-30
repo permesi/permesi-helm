@@ -115,6 +115,10 @@ jobs:
           python3 scripts/ci/apply-release.py --app-source "$app" --archive "$RUNNER_TEMP/source.tar.gz" \
             --version "$VERSION" --revision "$revision" --chart-version "$CHART_VERSION" "${args[@]}"
           echo "chart_version=$(awk '/^version:/{print $2; exit}' charts/permesi-stack/Chart.yaml)" >> "$GITHUB_OUTPUT"
+          changes="$(git status --porcelain -- README.md charts scripts/quickstart/lock.json scripts/quickstart/chart/values.yaml)"
+          if [[ -z "$changes" ]]; then
+            echo "existing_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          fi
 
       # A new Permesi version whose SQL can't be compared must stop here, before main moves.
       - name: Write the upgrade notes of this release
@@ -132,6 +136,7 @@ jobs:
 
       - name: Create pull request
         id: cpr
+        if: steps.bump.outputs.existing_sha == ''
         uses: peter-evans/create-pull-request@v8
         with:
           branch: chore/release-${{ steps.meta.outputs.version }}
@@ -169,15 +174,32 @@ jobs:
           pull-request-number: ${{ steps.cpr.outputs.pull-request-number }}
           merge-method: squash
 
-      - name: Wait for pull request merge
-        if: steps.cpr.outputs.pull-request-number != ''
+      - name: Resolve the merged release commit
         id: merged
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
+          EXISTING_SHA: ${{ steps.bump.outputs.existing_sha }}
+          VERSION: ${{ steps.meta.outputs.version }}
         shell: bash
         run: |
           set -euo pipefail
+
+          # A retry can verify a release that is already on main without creating a PR.
+          if [[ -n "$EXISTING_SHA" ]]; then
+            if ! gh pr list --state merged --base main --head "chore/release-$VERSION" \
+              --json isCrossRepository,mergeCommit | jq -e --arg sha "$EXISTING_SHA" \
+              'any(.[]; .isCrossRepository == false and .mergeCommit.oid == $sha)' >/dev/null; then
+              echo "Main does not match a merged release PR for Permesi $VERSION." >&2
+              exit 1
+            fi
+            echo "merge_sha=$EXISTING_SHA" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$PR_NUMBER" ]]; then
+            echo "Expected a pull request for the prepared release changes." >&2
+            exit 1
+          fi
 
           for _ in {1..30}; do
             merge_sha="$(gh pr view "${PR_NUMBER}" --json mergeCommit,mergedAt --jq 'if .mergedAt == null then "" else .mergeCommit.oid end')"
@@ -192,7 +214,7 @@ jobs:
           echo "Timed out waiting for PR #${PR_NUMBER} to merge." >&2
           exit 1
 
-      - name: Trigger Charts CI on main
+      - name: Find or start Charts CI on main
         if: steps.merged.outputs.merge_sha != ''
         id: charts_ci
         env:
@@ -201,6 +223,18 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+
+          if [[ "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" != "$MERGE_SHA" ]]; then
+            echo "Release commit $MERGE_SHA is no longer main." >&2
+            exit 1
+          fi
+          run_id="$(gh run list --workflow charts-ci.yml --branch main --commit "$MERGE_SHA" --status success \
+            --json databaseId,event --jq 'map(select(.event == "push" or .event == "workflow_dispatch")) | .[0].databaseId // empty')"
+          if [[ -n "$run_id" ]]; then
+            echo "Reusing successful Charts CI run $run_id for $MERGE_SHA."
+            echo "run_id=$run_id" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
 
           dispatch_output="$(gh workflow run "Charts CI" --ref main 2>&1)"
           if [[ -n "${dispatch_output}" ]]; then

@@ -94,6 +94,11 @@ Rebase onto `origin/main` instead if `sandbox` has new work.
 
 ## When something fails
 
+- **The application bump merged and chart publication never started.** After
+  Charts CI passes on that exact `main` commit, dispatch `auto-release.yml` on
+  `main` with `head_sha` set to the tested commit. If the GitHub chart release
+  already exists, dispatch `publish-charts.yml` on `main` with its chart version.
+  Once the charts are published, fast-forward `develop` if it is behind `main`.
 - **CI failed.** Rerun the failed jobs for a passing fault. Otherwise fix it on
   `sandbox` and repeat from step 3. Keep the bump while its version has no tag.
 - **The Release workflow failed.** Fix the cause and run `just release` again. It

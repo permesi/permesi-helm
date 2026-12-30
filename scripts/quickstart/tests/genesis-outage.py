@@ -124,7 +124,7 @@ def measure(kube, core, edge, binary, record, *, login_only=False):
             body, _ = request(path, *args, **kwargs)
             return json.loads(body) if body else {}
         def admission():
-            return api("/token?client_id=00000000-0000-0000-0000-000000000000", edge_request=True,
+            return api("/token?client_id=00000000-0000-0000-0000-000000000000&purpose=login", edge_request=True,
                        headers={"Origin": FRONTEND})["token"]
         output = run([binary, str(ca), "--report-private-account"], env={
             **os.environ, "QS_API_PORT": str(app_port), "QS_GENESIS_PORT": str(edge_port), "QS_ORIGIN": FRONTEND})

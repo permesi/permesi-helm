@@ -74,7 +74,7 @@ fn run() -> Result<(), String> {
         api_host: api_host(), genesis_host: env::var("QS_GENESIS_HOST").unwrap_or_else(|_| "genesis.localhost".into()),
         api_port: env::var("QS_API_PORT").unwrap_or_else(|_| "8443".into()),
         genesis_port: env::var("QS_GENESIS_PORT").unwrap_or_else(|_| "9443".into()) };
-    let (status, body) = http.request(true, "/token?client_id=00000000-0000-0000-0000-000000000000", None, None)?;
+    let (status, body) = http.request(true, "/token?client_id=00000000-0000-0000-0000-000000000000&purpose=signup", None, None)?;
     expect(status, 200, "Genesis token issuance")?;
     let token: Value = serde_json::from_str(&body).map_err(|_| "Invalid Genesis JSON")?;
     let token = field(&token, "token")?;

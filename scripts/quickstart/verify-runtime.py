@@ -167,7 +167,7 @@ def verify_signup(kube, helper, output, tls, api_port, genesis_port, *, postgres
 
     def redeem(cookie, expected):
         status, response = request("genesis.localhost", genesis_port, "GET",
-                                   "/token?client_id=00000000-0000-0000-0000-000000000000")
+                                   "/token?client_id=00000000-0000-0000-0000-000000000000&purpose=signup")
         if status != 200:
             raise RuntimeError("Genesis did not issue admission for signup verification")
         headers = {"Content-Type": "application/json", "X-Permesi-Zero-Token": json.loads(response)["token"]}

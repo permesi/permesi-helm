@@ -56,7 +56,7 @@ def trial(kube, core="permesi-quickstart", edge="permesi-quickstart", reader=Non
     def mint():
         fwd = PortForward(kube, "svc/permesi-genesis")
         try:
-            status, data = request(fwd.port, "genesis.localhost", "/token?client_id=00000000-0000-0000-0000-000000000000")
+            status, data = request(fwd.port, "genesis.localhost", "/token?client_id=00000000-0000-0000-0000-000000000000&purpose=signup")
         finally:
             fwd.close()
         require(status == 200, "Genesis issued a legitimate admission token")

@@ -755,7 +755,7 @@ class Site:
             return answer.status, answer.read().decode(), answer.headers
 
     def admission(self):
-        status, body, _ = self.request("genesis", "GET", "/token?client_id=00000000-0000-0000-0000-000000000000")
+        status, body, _ = self.request("genesis", "GET", "/token?client_id=00000000-0000-0000-0000-000000000000&purpose=login")
         if status != 200:
             raise RuntimeError(f"Genesis answered {status}")
         return json.loads(body)["token"]

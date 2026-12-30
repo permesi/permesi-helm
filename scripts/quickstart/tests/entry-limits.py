@@ -36,7 +36,7 @@ def measure(kube, pod, namespace, admin, edge):
         with socket.create_connection(("127.0.0.1", forward.port), timeout=5) as raw:
             with tls.wrap_socket(raw, server_hostname="genesis.localhost") as stream:
                 conn.sock = stream
-                conn.request("GET", "/token?client_id=00000000-0000-0000-0000-000000000000")
+                conn.request("GET", "/token?client_id=00000000-0000-0000-0000-000000000000&purpose=login")
                 res = conn.getresponse()
                 res.read()
                 return res.status

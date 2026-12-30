@@ -2,6 +2,10 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "properties": {
+    "schemaUpgrade": {
+      "description": "Belongs to the permesi chart: set permesi.schemaUpgrade.",
+      "not": {}
+    },
     "quickstart": {
       "type": "object",
       "properties": {

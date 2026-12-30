@@ -271,6 +271,9 @@ def main():
                 run(args.runtime, "image", "inspect", reference)
             checkout, commit = application(args, work)
             if "upgrade" in args.scenarios and not (checkout / "openbao/contrib/opentofu/upgrade.tf").is_file():
+                # Only until the application that a development build uses has it as well.
+                if os.environ.get("DEVELOPMENT") != "true":
+                    raise RuntimeError("the application revision has no login for the upgrade Job")
                 say("SKIP upgrade: the application revision has no login for the Job")
                 args.scenarios.remove("upgrade")
             if "instances" in args.scenarios:  # signs in with a real OPAQUE client

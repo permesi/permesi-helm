@@ -48,6 +48,8 @@ metadata:
     {{- include "permesi.schemaLabels" . | nindent 4 }}
 spec:
   backoffLimit: 3
+  # A pod that cannot start has no deadline of its own. Four attempts and the pauses between them.
+  activeDeadlineSeconds: {{ add (mul 4 $upgrade.timeoutSeconds) 300 }}
   template:
     {{- include "permesi.schemaPodTemplate" . | nindent 4 }}
 {{- end }}

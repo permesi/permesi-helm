@@ -65,6 +65,9 @@ tests:
   - equal:
       path: spec.template.spec.activeDeadlineSeconds
       value: 900
+  - equal:
+      path: spec.activeDeadlineSeconds
+      value: 3900
   - matchRegex:
       path: metadata.name
       pattern: ^permesi-upgrade-[0-9a-f]{8}$

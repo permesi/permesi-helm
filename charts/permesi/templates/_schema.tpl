@@ -40,7 +40,11 @@ export PGUSER PGPASSFILE=/login/pgpass
 target=$(sed -n 's/^ *target CONSTANT INTEGER := \([0-9]*\);$/\1/p' /sql/upgrade_permesi.sql)
 [ -n "$target" ] || { echo "The SQL files name no schema revision." >&2; exit 1; }
 found=$(psql -X -w -v ON_ERROR_STOP=1 -tAc 'SELECT max(revision) FROM public.schema_revisions')
-if [ "${found:-0}" -ge "$target" ]; then
+if [ "${found:-0}" -gt "$target" ]; then
+  echo "The schema has revision $found, which needs a newer chart than this one ($target). Nothing was changed." >&2
+  exit 1
+fi
+if [ "${found:-0}" -eq "$target" ]; then
   echo "The schema has revision $found already; nothing to do."
   exit 0
 fi
@@ -59,7 +63,8 @@ BAO_TOKEN=$(cat /login/token) bao token revoke -self || echo "The login stays va
 {{- end -}}
 
 {{- define "permesi.schemaSqlName" -}}
-{{- $content := "" -}}
+{{- /* Two releases whose long names begin alike need names of their own. */ -}}
+{{- $content := include "permesi.fullname" . -}}
 {{- range $path, $_ := .Files.Glob "files/db/*.sql" -}}
 {{- $content = printf "%s%s\n%s" $content $path ($.Files.Get $path) -}}
 {{- end -}}

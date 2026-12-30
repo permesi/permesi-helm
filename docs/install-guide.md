@@ -1657,6 +1657,11 @@ times; that is expected. Nobody can sign in meanwhile, usually for one to three 
 
 The Job covers the database of Permesi only. If the release notes ask for Genesis SQL, run that yourself.
 
+The Job needs an OpenBao that the OpenTofu module of Permesi manages. With the separate
+`openbao_permesi_manager` of [section 3.5](#35-database-secrets-engine) OpenBao never rotates the password of `openbao_permesi`:
+upgrade by hand as that owner instead, as the [setup guide](https://github.com/permesi/permesi/blob/main/SETUP.md#upgrading-the-database)
+describes.
+
 **Prepare once.** Do both steps before you turn the Job on:
 
 1. Take a backup and run `separate_owner.sql` as the database administrator, as described in the
@@ -1676,17 +1681,31 @@ the same address, CA, login mount and audience.
    SQL they name.
 2. If user images are on, turn them off in the console. Back up the database and check the backup.
 3. Upgrade with the Job turned on, and without `--atomic` or `--rollback-on-failure`. Helm can take back
-   the pods, but not the schema:
+   the pods, but not the schema. With the `permesi-stack` chart:
 
    ```yaml
-   schemaUpgrade:
-     enabled: true
-     database:
-       host: postgres.example.com
-       # Only for a private CA:
-       ca:
-         existingConfigMap: postgres-ca
+   permesi:
+     schemaUpgrade:
+       enabled: true
+       database:
+         host: postgres.example.com
+         # Only for a private CA:
+         ca:
+           existingConfigMap: postgres-ca-public
    ```
+
+   With the `permesi` chart alone, `schemaUpgrade` stands at the top level. Turn it on in the same
+   upgrade that brings the new Permesi image: pods that stay the same are not stopped. If you keep values
+   with `--reuse-values`, use `--reset-then-reuse-values` this time, or the new settings are missing.
+
+   The private CA is a ConfigMap with the certificate under the key `ca.pem`:
+
+   ```bash
+   kubectl -n permesi create configmap postgres-ca-public --from-file=ca.pem=/path/to/ca.crt
+   ```
+
+   With `--wait` or `--wait-for-jobs`, give Helm more time than the upgrade needs, for example
+   `--timeout 30m`. If Helm gives up first, the Job goes on.
 
 4. Follow it: `kubectl -n permesi logs -f -l app.kubernetes.io/name=permesi-upgrade -c upgrade`. It ends
    with `The Permesi database is up to date.`
@@ -1697,8 +1716,8 @@ A NetworkPolicy that isolates the namespace must let pods with the label
 `app.kubernetes.io/name: permesi-upgrade` reach OpenBao, PostgreSQL and DNS; the chart's own policy covers
 only the Permesi pods. `networkPolicy` rules at the database need the same.
 
-**If it fails**, the old schema is still in place. The Job tries again up to three times, and the log
-says why:
+**If it fails**, the old schema is still in place, with one exception: the pod may have ended right after
+the upgrade was done. The Job tries again up to three times, and the log says why:
 
 | Message | What to do |
 | --- | --- |
@@ -1707,9 +1726,15 @@ says why:
 | `Code: 500` in the container `login` | Run `separate_owner.sql` first |
 | `canceling statement due to lock timeout` | Something else uses the tables, such as a backup. It tries again |
 | `Schema revision … cannot be upgraded to …` | Upgrade through the releases in between |
+| `The schema has revision …, which needs a newer chart` | Install the chart that belongs to this revision |
 
-After the last attempt, fix the cause, delete the Job and run the same `helm upgrade` again. To give up,
-go back to the old chart version; the old Permesi starts on the unchanged schema.
+After the last attempt, fix the cause, delete the Job and run the same `helm upgrade` again. Flux and
+Argo CD do not repeat a failed Job: set `schemaUpgrade.podAnnotations.attempt` to a new value, such as
+`"2"`, which gives the Job another name. Do not let them roll back on their own, and prune what is no longer
+rendered.
+
+To give up, first check that the schema really is the old one:
+`SELECT max(revision) FROM schema_revisions`. If it is, go back to the old chart version.
 
 Once the Job succeeded, the old version is only possible with the backup: stop Permesi, restore the
 backup into an empty database, then install the old chart. Whatever was written since is lost.

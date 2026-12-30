@@ -256,12 +256,19 @@ server keep their own log formats.
 - Run `replicaCount: 2` (or more) with a PDB (`minAvailable: 1`) and HPA
   (`minReplicas: 2`). `replicas` is omitted from the Deployment when HPA is
   enabled.
-- Budget the database pool across **maximum replicas plus rollout surge**, not
-  steady-state. With `db-max-connections` defaulting to 10 per process and a
-  `maxReplicas` of 6, a rolling update can briefly run 7+ pods
-  (`crates/service_utils/src/database.rs:79-109`). Keep
-  `maxReplicas × (db-max-connections + 2)` below the PostgreSQL `max_connections`
-  headroom. Tune via `extraEnv` (`PERMESI_DB_MAX_CONNECTIONS`, etc.).
+- Budget the database connections for the **most replicas plus one** for a rolling
+  update, not for the usual number. Each replica opens up to `db-max-connections`
+  (default 10), and one more for a moment while it replaces its login, about once a day.
+  The database itself has a limit for all replicas together, set by the bootstrap SQL:
+  48 for Permesi and 32 for Genesis. So keep
+  `(maxReplicas + 1) × (db-max-connections + 1)` below it, with some room for OpenBao.
+  With the defaults that fits 3 replicas of Permesi (44) and 1 of Genesis (22), if each
+  uses all its connections. Before you let the HPA add more, either lower
+  `PERMESI_DB_MAX_CONNECTIONS` and `GENESIS_DB_MAX_CONNECTIONS` in `extraEnv`, or raise the
+  limits: `ALTER DATABASE … CONNECTION LIMIT …`, and the variables
+  `permesi_connection_limit` and `genesis_connection_limit` when you run the bootstrap SQL
+  again. The sum must stay below the `max_connections` of PostgreSQL. The
+  [metrics](#metrics) show how many connections are in use.
 - Topology spread and affinity are exposed but opt-in; the example sets zone/host
   spread constraints.
 

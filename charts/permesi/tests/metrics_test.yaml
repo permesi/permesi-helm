@@ -1,0 +1,119 @@
+suite: permesi metrics
+release:
+  name: permesi
+  namespace: permesi
+templates:
+- deployment.yaml
+- networkpolicy.yaml
+- podmonitor.yaml
+- service.yaml
+values:
+- published-values.yaml
+set:
+  metrics.enabled: true
+  metrics.from:
+  - namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: monitoring
+tests:
+- it: are off by default
+  set:
+    metrics.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+    template: networkpolicy.yaml
+  - hasDocuments:
+      count: 0
+    template: podmonitor.yaml
+  - lengthEqual:
+      path: spec.template.spec.containers[0].ports
+      count: 1
+    template: deployment.yaml
+  - notContains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: PERMESI_METRICS_ADDR
+      any: true
+    template: deployment.yaml
+- it: also render with values that were kept from an older chart
+  set:
+    metrics: null
+  asserts:
+  - hasDocuments:
+      count: 0
+    template: networkpolicy.yaml
+- it: have a port of their own that the Service does not publish
+  asserts:
+  - contains:
+      path: spec.template.spec.containers[0].env
+      content:
+        name: PERMESI_METRICS_ADDR
+        value: "[::]:9899"
+    template: deployment.yaml
+  - contains:
+      path: spec.template.spec.containers[0].ports
+      content:
+        name: metrics
+        containerPort: 9899
+        protocol: TCP
+    template: deployment.yaml
+  - lengthEqual:
+      path: spec.ports
+      count: 1
+    template: service.yaml
+  - notEqual:
+      path: spec.ports[0].targetPort
+      value: metrics
+    template: service.yaml
+- it: are open to the collector only, while the service stays reachable
+  template: networkpolicy.yaml
+  asserts:
+  - equal:
+      path: spec.policyTypes
+      value: [Ingress]
+  - equal:
+      path: spec.ingress[0]
+      value:
+        ports:
+        - port: 8080
+          protocol: TCP
+  - equal:
+      path: spec.ingress[1]
+      value:
+        from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: monitoring
+        ports:
+        - port: 9899
+          protocol: TCP
+- it: add only their own rule to a policy that is there already
+  template: networkpolicy.yaml
+  set:
+    networkPolicy.enabled: true
+  asserts:
+  - equal:
+      path: spec.policyTypes
+      value: [Ingress, Egress]
+  - lengthEqual:
+      path: spec.ingress
+      count: 1
+  - equal:
+      path: spec.ingress[0].ports[0].port
+      value: 9899
+- it: need somebody who may read them
+  template: networkpolicy.yaml
+  set:
+    metrics.from: []
+  asserts:
+  - failedTemplate:
+      errorPattern: requires metrics.from
+- it: are read from every pod by the Prometheus Operator
+  template: podmonitor.yaml
+  set:
+    metrics.podMonitor.enabled: true
+  asserts:
+  - equal:
+      path: spec.podMetricsEndpoints[0].port
+      value: metrics

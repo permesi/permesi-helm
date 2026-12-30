@@ -98,7 +98,7 @@ schemaUpgrade:
     annotations: {}
     # Default: <fullname>-upgrade. It must not be the one of Permesi.
     name: ""
-  # Ends an attempt, which undoes an unfinished upgrade. Not more than permesi_upgrade_seconds of
+  # Ends an attempt, which undoes an unfinished upgrade; there are up to four. Not more than permesi_upgrade_seconds of
   # the OpenTofu module, because OpenBao ends the login then.
   timeoutSeconds: 900
   podAnnotations: {}
@@ -333,6 +333,23 @@ autoscaling:
 podDisruptionBudget:
   enabled: true
   minAvailable: 1
+
+# Numbers for Prometheus on a port of their own: requests, response times, database connections and
+# more. The Service and the Ingress never publish it.
+metrics:
+  enabled: false
+  # 0.0.0.0 on nodes without IPv6.
+  address: "[::]"
+  port: 9899
+  # Required. Who may read them, as in the `from` of a NetworkPolicy. For example the namespace of
+  # Prometheus: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+  # The network of the cluster has to enforce network policies.
+  from: []
+  podMonitor:
+    # Needs the Prometheus Operator.
+    enabled: false
+    interval: 30s
+    labels: {}
 
 networkPolicy:
   enabled: false

@@ -1,0 +1,20 @@
+{{- if and (.Values.metrics).enabled .Values.metrics.podMonitor.enabled }}
+# For the Prometheus Operator. It reads every pod, since each one counts for itself.
+apiVersion: monitoring.coreos.com/v1
+kind: PodMonitor
+metadata:
+  name: {{ include "genesis.fullname" . }}
+  labels:
+    {{- include "genesis.labels" . | nindent 4 }}
+    {{- with .Values.metrics.podMonitor.labels }}
+    {{- toYaml . | nindent 4 }}
+    {{- end }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "genesis.selectorLabels" . | nindent 6 }}
+  podMetricsEndpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.metrics.podMonitor.interval }}
+{{- end }}

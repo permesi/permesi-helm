@@ -256,6 +256,23 @@ podDisruptionBudget:
   enabled: true
   minAvailable: 1
 
+# Numbers for Prometheus on a port of their own: requests, response times, database connections and
+# more. The Service and the Ingress never publish it.
+metrics:
+  enabled: false
+  # 0.0.0.0 on nodes without IPv6.
+  address: "[::]"
+  port: 9900
+  # Required. Who may read them, as in the `from` of a NetworkPolicy. For example the namespace of
+  # Prometheus: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}}]
+  # The network of the cluster has to enforce network policies.
+  from: []
+  podMonitor:
+    # Needs the Prometheus Operator.
+    enabled: false
+    interval: 30s
+    labels: {}
+
 networkPolicy:
   enabled: false
   ingress: []

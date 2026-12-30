@@ -132,13 +132,24 @@ spec:
             {{- end }}
           securityContext:
             {{- toYaml .Values.securityContext | nindent 12 }}
-          {{- if not $socketMode }}
+          {{- if or (not $socketMode) (.Values.metrics).enabled }}
           ports:
+            {{- if not $socketMode }}
             - name: https
               containerPort: {{ .Values.config.port }}
               protocol: TCP
+            {{- end }}
+            {{- if (.Values.metrics).enabled }}
+            - name: metrics
+              containerPort: {{ .Values.metrics.port }}
+              protocol: TCP
+            {{- end }}
           {{- end }}
           env:
+            {{- if (.Values.metrics).enabled }}
+            - name: PERMESI_METRICS_ADDR
+              value: {{ printf "%s:%v" .Values.metrics.address .Values.metrics.port | quote }}
+            {{- end }}
             - name: PERMESI_LOG_LEVEL
               value: {{ .Values.config.logLevel | quote }}
             - name: PERMESI_LOG_FORMAT

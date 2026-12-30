@@ -292,6 +292,31 @@ a policy engine that understands host names. Web pods need only DNS egress (the 
 nginx, calls the backends). Adjust namespace labels and `ipBlock` CIDRs to your
 environment.
 
+### Metrics
+
+Permesi and Genesis can report requests, response times, sign-ins, database connections and the state of
+their OpenBao credentials for Prometheus; the
+[metrics guide](https://github.com/permesi/permesi/blob/main/docs/metrics.md) explains each number and has a
+Grafana dashboard and alerts. It is off by default:
+
+```yaml
+metrics:
+  enabled: true
+  from:
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
+  podMonitor:
+    enabled: true  # Needs the Prometheus Operator.
+```
+
+In the `permesi-stack` chart this goes under `permesi:` and under `genesis:`.
+
+The metrics have a port of their own, 9899 for Permesi and 9900 for Genesis, without TLS or a password. Neither the
+Service nor the Ingress publishes it, and a NetworkPolicy lets only `metrics.from` reach it. The policy works only if the
+network of the cluster enforces policies: test it from a pod in another namespace. Without
+`networkPolicy.enabled` it covers nothing else, and the service stays reachable as before.
+
 ## 8. Rotation and rollout
 
 - **Env secrets require a restart.** The DSN and OpenBao credentials are injected

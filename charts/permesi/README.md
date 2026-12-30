@@ -255,6 +255,25 @@ replica count plus rollout surge (`autoscaling.maxReplicas` when enabled,
 otherwise `replicaCount`), not just steady-state replicas. Tune
 `PERMESI_DB_MIN_CONNECTIONS` / `PERMESI_DB_MAX_CONNECTIONS` via `extraEnv`.
 
+## Memory
+
+The container requests 128 MiB and is limited to 512 MiB. Measured with Permesi 0.7.4 before its release, one replica
+at half a CPU core, driven until it refused further work. The numbers include about 22 MiB for the program file:
+
+| Load | Peak |
+| --- | --- |
+| None | 31 MiB |
+| Sign-ins, or exchanging codes for tokens | 50 MiB |
+| Wrong client secrets, two hashed at once (`PERMESI_OAUTH_CLIENT_SECRET_HASH_WORKERS`) | 83 MiB |
+| Four avatars of 2048×2048 pixels at once | 237 MiB |
+| All of it together | 306 MiB |
+
+The memory of a finished upload or hash is given back at once. Raise the limit before you raise the number of hash
+workers or `PERMESI_OAUTH_CLIENT_SECRET_MEMORY_KIB`: each worker needs that much on top.
+
+With `autoscaling.enabled`, `targetMemoryUtilizationPercentage` is a share of the requests of all containers in the
+pod. A lower request therefore starts new replicas earlier. Steady avatar uploads can pass the target.
+
 ## Validation rules
 
 The chart enforces these invariants at render time:

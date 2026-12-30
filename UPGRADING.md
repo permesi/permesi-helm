@@ -7,6 +7,13 @@ under "Before you upgrade", together with the SQL and the OpenBao module that it
 Contributors: when a change breaks values that work with the latest release, add the section
 `## Upgrading from X.Y.Z` with that release's version. `just test` and CI refuse the change without it.
 
+## Upgrading from 0.7.19
+
+- The containers ask for less memory: Permesi for 128 MiB instead of 256 MiB, Genesis for 32 MiB instead of 256 MiB.
+  The limits stay at 512 MiB. The README of each chart says what was measured.
+- If `autoscaling.enabled` is on and you did not set `resources`, check `targetMemoryUtilizationPercentage`. It is a
+  share of the request, so new replicas start earlier.
+
 ## Upgrading from 0.7.18
 
 - Permesi 0.7.3 does not start with `PERMESI_EMAIL_METRICS_ADDR`. If you have it in `extraEnv`, remove it and use the

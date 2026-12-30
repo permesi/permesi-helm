@@ -248,6 +248,15 @@ genesis:
       secretKey: secret_id
 ```
 
+## Memory
+
+The container requests 32 MiB and is limited to 512 MiB. Measured with Genesis 0.7.4 before its release, one replica
+at half a CPU core: 9 MiB without load and 13 MiB while it issued more than 300 tokens a second. Each open TLS
+connection adds about 35 KiB, and the limit leaves room for a flood of them.
+
+With `autoscaling.enabled`, `targetMemoryUtilizationPercentage` is a share of the requests of all containers in the
+pod, so a lower request starts new replicas earlier.
+
 ## Validation rules
 
 The chart enforces these invariants at render time:

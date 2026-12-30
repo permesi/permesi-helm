@@ -213,10 +213,11 @@ ingress:
   hosts: []
   tls: []
 
+# Measured under load: see "Memory" in the README.
 resources:
   requests:
     cpu: 100m
-    memory: 256Mi
+    memory: 32Mi
   limits:
     cpu: 500m
     memory: 512Mi

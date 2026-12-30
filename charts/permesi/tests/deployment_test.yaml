@@ -294,3 +294,12 @@ tests:
     asserts:
       - failedTemplate:
           errorPattern: "logFormat"
+
+  - it: requests the memory that was measured
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].resources.requests.memory
+          value: 128Mi
+      - equal:
+          path: spec.template.spec.containers[0].resources.limits.memory
+          value: 512Mi

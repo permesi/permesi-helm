@@ -31,6 +31,9 @@ class ReleaseTransaction(unittest.TestCase):
             (app / "db/sql").mkdir(parents=True)
             (app / "Cargo.toml").write_text(f'[workspace.package]\nversion="{version}"\n')
             (app / "db/sql/00_init.sql").write_text("select 1;\n")
+            # The chart carries the upgrade files, also one that no release had before.
+            (app / "db/sql/upgrade_permesi.sql").write_text("\\ir new_in_this_release.sql\n")
+            (app / "db/sql/new_in_this_release.sql").write_text("select 2;\n")
             def git(*args):
                 return subprocess.check_output(["git", "-C", app, *args], text=True).strip()
             git("init", "-q")
@@ -66,6 +69,8 @@ class ReleaseTransaction(unittest.TestCase):
             self.assertEqual(lock["images"]["openbao"], pins["openbao"])
             self.assertEqual(lock["images"]["postgresql"], pins["postgresql"])
             self.assertEqual(str(yaml.safe_load((tree / "charts/permesi-stack/Chart.yaml").read_text())["version"]), chart_version)
+            self.assertEqual({path.name for path in (tree / "charts/permesi/files/db").iterdir()},
+                             {"upgrade_permesi.sql", "new_in_this_release.sql"})
             committed = snapshot()
             self.assertEqual(apply().returncode, 0)
             self.assertNotEqual(apply(image_map={**images, "web": "sha256:"+"d"*64}).returncode, 0)

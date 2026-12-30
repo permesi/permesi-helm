@@ -66,6 +66,29 @@ def validate(root, lock=None, schema=None):
     return lock
 
 
+def upgrade_sql(sql):
+    """Return the SQL files that the upgrade of the Permesi database runs, by name."""
+    found, names = {}, ["upgrade_permesi.sql"]
+    while names:
+        name = names.pop()
+        if name not in found:
+            found[name] = sql[name]
+            names += re.findall(r"(?m)^\\ir? (\S+)$", sql[name].decode())
+    return found
+
+
+def write_upgrade_sql(root, sql):
+    """Give the Permesi chart the upgrade files of one release and remove every other."""
+    files = upgrade_sql(sql)
+    directory = root / "charts/permesi/files/db"
+    directory.mkdir(parents=True, exist_ok=True)
+    for path in directory.iterdir():
+        if path.name not in files:
+            path.unlink()
+    for name, content in files.items():
+        (directory / name).write_bytes(content)
+
+
 def refresh(root, app_source, archive, version, revision, digests):
     """Stage pins only after proving all three image identities and exact SQL bytes."""
     if not re.fullmatch(VERSION, version) or not re.fullmatch(SHA, revision):
@@ -117,6 +140,8 @@ def refresh(root, app_source, archive, version, revision, digests):
         if count != 1:
             raise ValueError(f"expected one helper schema {key} field")
     validate(root, lock, yaml.safe_load(helper)["bootstrap"]["schema"])
-    # All semantic and source checks finish before either committed file changes.
+    upgrade_sql(sql)
+    # All semantic and source checks finish before a committed file changes.
     lock_path.write_text(json.dumps(lock, indent=2) + "\n")
     helper_path.write_text(helper)
+    write_upgrade_sql(root, sql)

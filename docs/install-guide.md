@@ -259,6 +259,7 @@ just test-k8s --keep        # keep the cluster, and print how to inspect and rem
 | `relogin` | AppRole login again at the token limit, and certificate renewal |
 | `outage` | AppRole delivery stops, then returns |
 | `cap` | The AppRole issuer reaches its token limit |
+| `upgrade` | The Job upgrades a used database of the previous release, after a failed attempt, and runs again without effect |
 | `instances` | Two instances share the cluster, database server and OpenBao, and neither can use anything of the other |
 
 Run one at a time: the scenarios check timing, and several clusters at once can make them
@@ -273,7 +274,7 @@ just test-k8s --app-source ../permesi --app-revision HEAD \
 ```
 
 The scenarios are in `scripts/quickstart/tests/real-agent-approle.py`. They start their own
-TLS OpenBao because the quickstart's has none. Charts CI runs `kubernetes` for every chart
+TLS OpenBao because the quickstart's has none. Charts CI runs `kubernetes` and `upgrade` for every chart
 change, and all scenarios on `develop` and `main`.
 
 `scripts/quickstart/tests/real-browser-upgrade.py` accepts an explicit context,
@@ -597,7 +598,7 @@ Reapply the additive scripts (`02_permesi.sql` for the OAuth/refresh/credential
 tables) as the existing schema owner with `ON_ERROR_STOP=1` **before** starting a
 binary that exposes the new protocol routes. Reapplication preserves client
 configuration, grants, and data. Helm rollback does **not** roll back schema or
-data. Never run `reset_all.sql` outside dev/test.
+data. A [Job](#75-upgrade-the-database-with-a-job) can do this for the Permesi database. Never run `reset_all.sql` outside dev/test.
 
 Permesi 0.7.0 starts from a new, empty database; its SQL refuses an older one.
 
@@ -1639,12 +1640,79 @@ still means a restart. See
 
 ### 7.4 Schema upgrades and backup/rollback
 
-- Schema changes are explicit operator-run SQL (owner-authenticated, `ON_ERROR_STOP=1`),
-  not migrations. Back up PostgreSQL before every schema change.
+- Schema changes are explicit SQL (owner-authenticated, `ON_ERROR_STOP=1`), not migrations. Run it
+  yourself, or let the [Job](#75-upgrade-the-database-with-a-job) do it. Back up PostgreSQL before
+  every schema change.
 - Helm rollback does not roll back schema or data; restoring a database whose
   OPAQUE seed/pepper changed is **not** recoverable by generating a fresh seed.
 - Back up the KV seed/pepper and the PKI root/intermediate keys separately from the
   database.
+
+### 7.5 Upgrade the database with a Job
+
+The `permesi` chart carries the SQL of its Permesi version. With `schemaUpgrade.enabled` a Job applies
+it: Kubernetes stops every old pod, the Job waits until no Permesi is connected, upgrades the schema in
+one transaction and ends its database login. New pods refuse to start until then, so they restart a few
+times; that is expected. Nobody can sign in meanwhile, usually for one to three minutes.
+
+The Job covers the database of Permesi only. If the release notes ask for Genesis SQL, run that yourself.
+
+**Prepare once.** Do both steps before you turn the Job on:
+
+1. Take a backup and run `separate_owner.sql` as the database administrator, as described in the
+   [setup guide](https://github.com/permesi/permesi/blob/main/SETUP.md#upgrade-with-a-login-that-openbao-issues).
+2. Apply the OpenTofu module with the ServiceAccount of the Job, `<fullname>-upgrade` by default:
+
+   ```bash
+   export TF_VAR_permesi_kubernetes_upgrade='{namespace="permesi",service_account="permesi-upgrade"}'
+   ```
+
+Permesi must log in to OpenBao through the Agent or with native Kubernetes authentication; the Job uses
+the same address, CA, login mount and audience.
+
+**For every upgrade:**
+
+1. Read "Before you upgrade" in the release notes of the chart. Apply the OpenBao module and any Genesis
+   SQL they name.
+2. If user images are on, turn them off in the console. Back up the database and check the backup.
+3. Upgrade with the Job turned on, and without `--atomic` or `--rollback-on-failure`. Helm can take back
+   the pods, but not the schema:
+
+   ```yaml
+   schemaUpgrade:
+     enabled: true
+     database:
+       host: postgres.example.com
+       # Only for a private CA:
+       ca:
+         existingConfigMap: postgres-ca
+   ```
+
+4. Follow it: `kubectl -n permesi logs -f -l app.kubernetes.io/name=permesi-upgrade -c upgrade`. It ends
+   with `The Permesi database is up to date.`
+5. Set `schemaUpgrade.enabled` to `false` again. While it is on, every change of the pods stops all
+   replicas first instead of replacing them one by one. Turning it off restarts nothing.
+
+A NetworkPolicy that isolates the namespace must let pods with the label
+`app.kubernetes.io/name: permesi-upgrade` reach OpenBao, PostgreSQL and DNS; the chart's own policy covers
+only the Permesi pods. `networkPolicy` rules at the database need the same.
+
+**If it fails**, the old schema is still in place. The Job tries again up to three times, and the log
+says why:
+
+| Message | What to do |
+| --- | --- |
+| `Permesi is still connected to this database` | It waits and tries again. Stop other installations that use this database |
+| `permission denied` or `Code: 403` in the container `login` | Apply the module with the right namespace and ServiceAccount |
+| `Code: 500` in the container `login` | Run `separate_owner.sql` first |
+| `canceling statement due to lock timeout` | Something else uses the tables, such as a backup. It tries again |
+| `Schema revision … cannot be upgraded to …` | Upgrade through the releases in between |
+
+After the last attempt, fix the cause, delete the Job and run the same `helm upgrade` again. To give up,
+go back to the old chart version; the old Permesi starts on the unchanged schema.
+
+Once the Job succeeded, the old version is only possible with the backup: stop Permesi, restore the
+backup into an empty database, then install the old chart. Whatever was written since is lost.
 
 ---
 

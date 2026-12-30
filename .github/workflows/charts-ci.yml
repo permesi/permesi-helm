@@ -391,7 +391,7 @@ jobs:
 
   agent-login:
     # The live Agent login tests, with the released images on develop and main, and with the
-    # paired development application elsewhere. Every chart change runs the default login.
+    # paired development application elsewhere. Every chart change runs the default login and the schema upgrade.
     # Before a release, on develop and main, every scenario must pass; each gets its own
     # runner because the timing checks need the CPU.
     name: agent-login (${{ matrix.scenario }})
@@ -407,7 +407,7 @@ jobs:
         scenario: >-
           ${{ fromJSON((github.event_name == 'workflow_dispatch' ||
           github.ref == 'refs/heads/develop' || github.ref == 'refs/heads/main') &&
-          '["kubernetes", "renewal", "restarts", "relogin", "outage", "cap", "instances"]' || '["kubernetes"]') }}
+          '["kubernetes", "renewal", "restarts", "relogin", "outage", "cap", "instances", "upgrade"]' || '["kubernetes", "upgrade"]') }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7

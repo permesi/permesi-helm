@@ -269,7 +269,8 @@ server keep their own log formats.
 
 Enabling `networkPolicy` sets `policyTypes: [Ingress, Egress]` and renders empty
 `ingress`/`egress` lists when no rules are supplied — i.e. **deny-all** semantics.
-Turning policy on without allow-lists will cut off all traffic. The example lists
+Turning policy on without allow-lists will cut off all traffic. It covers the Permesi pods, not the
+[upgrade Job](install-guide.md#75-upgrade-the-database-with-a-job). The example lists
 the required flows: DNS, PostgreSQL, OpenBao, SMTP and the ingress controller
 namespace; Permesi does not call Genesis. Permesi also needs HTTPS (port 443) for what you turn on:
 
@@ -310,7 +311,8 @@ environment.
 ## 9. Upgrade checklist
 
 1. Back up PostgreSQL and OpenBao state (including the core admission authority).
-2. Apply/reapply schema as the owner (`permesi/db/sql/README.md`).
+2. Apply/reapply schema as the owner (`permesi/db/sql/README.md`), or turn on the
+   [upgrade Job](install-guide.md#75-upgrade-the-database-with-a-job) for step 5.
 3. Confirm OpenBao roles/keys and dynamic-cred paths still exist; rotate SecretIDs
    if they were one-use.
 4. Diff rendered manifests:

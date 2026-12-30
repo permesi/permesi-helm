@@ -21,6 +21,11 @@ spec:
   replicas: {{ .Values.replicaCount }}
   {{- end }}
   revisionHistoryLimit: {{ .Values.revisionHistoryLimit }}
+  {{- if (.Values.schemaUpgrade).enabled }}
+  # The upgrade needs a database that no Permesi is connected to.
+  strategy:
+    type: Recreate
+  {{- end }}
   selector:
     matchLabels:
       {{- include "permesi.selectorLabels" . | nindent 6 }}

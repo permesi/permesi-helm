@@ -1,0 +1,190 @@
+suite: permesi schema upgrade Job
+release:
+  name: permesi
+  namespace: permesi
+templates:
+- schema-upgrade.yaml
+- deployment.yaml
+values:
+- published-values.yaml
+set:
+  schemaUpgrade.enabled: true
+  schemaUpgrade.database.host: database.example.test
+  serviceAccount.automount: false
+  openbao.agent.enabled: true
+  openbao.agent.address: https://openbao.example.test:8200
+  openbao.agent.auth.role: permesi-agent
+  openbao.agent.pki.role: permesi-runtime
+  openbao.agent.pki.commonName: auth.example.test
+  openbao.agent.pki.dnsNames: [auth.example.test]
+tests:
+- it: is off by default and leaves the rolling update alone
+  set:
+    schemaUpgrade.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+    template: schema-upgrade.yaml
+  - notExists:
+      path: spec.strategy
+    template: deployment.yaml
+- it: also renders with values that were kept from an older chart
+  set:
+    schemaUpgrade: null
+  asserts:
+  - hasDocuments:
+      count: 0
+    template: schema-upgrade.yaml
+  - notExists:
+      path: spec.strategy
+    template: deployment.yaml
+- it: stops every replica before new ones start
+  template: deployment.yaml
+  asserts:
+  - equal:
+      path: spec.strategy.type
+      value: Recreate
+- it: runs under an identity of its own that no Service selects
+  template: schema-upgrade.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - equal:
+      path: spec.template.spec.serviceAccountName
+      value: permesi-upgrade
+  - equal:
+      path: spec.template.metadata.labels["app.kubernetes.io/name"]
+      value: permesi-upgrade
+  - equal:
+      path: spec.template.spec.automountServiceAccountToken
+      value: false
+  - equal:
+      path: spec.template.spec.restartPolicy
+      value: Never
+  - equal:
+      path: spec.template.spec.activeDeadlineSeconds
+      value: 900
+  - matchRegex:
+      path: metadata.name
+      pattern: ^permesi-upgrade-[0-9a-f]{8}$
+- it: does not run again for another chart version alone
+  template: schema-upgrade.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  chart:
+    version: 99.0.0
+  asserts:
+  - notExists:
+      path: spec.template.metadata.labels["helm.sh/chart"]
+- it: logs in to OpenBao first and verifies the database certificate
+  template: schema-upgrade.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  asserts:
+  - equal:
+      path: spec.template.spec.initContainers[0].name
+      value: login
+  - contains:
+      path: spec.template.spec.initContainers[0].env
+      content:
+        name: BAO_ADDR
+        value: https://openbao.example.test:8200
+  - contains:
+      path: spec.template.spec.initContainers[0].env
+      content:
+        name: ROLE
+        value: permesi-upgrade
+  - matchRegex:
+      path: spec.template.spec.initContainers[1].image
+      pattern: ^docker.io/library/postgres@sha256:[0-9a-f]{64}$
+  - contains:
+      path: spec.template.spec.initContainers[1].env
+      content:
+        name: PGSSLMODE
+        value: verify-full
+  - contains:
+      path: spec.template.spec.initContainers[1].env
+      content:
+        name: PGSSLROOTCERT
+        value: /login/public-ca.pem
+  - notContains:
+      path: spec.template.spec.initContainers[1].volumeMounts
+      content:
+        name: openbao-token
+      any: true
+- it: uses a private database CA and the namespace of an instance
+  template: schema-upgrade.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  set:
+    schemaUpgrade.database.name: shop_permesi
+    schemaUpgrade.database.ca.existingConfigMap: database-ca
+    openbao.namespace: shop
+  asserts:
+  - contains:
+      path: spec.template.spec.initContainers[0].env
+      content:
+        name: BAO_NAMESPACE
+        value: shop
+  - contains:
+      path: spec.template.spec.initContainers[1].env
+      content:
+        name: PGSSLROOTCERT
+        value: /database-ca/ca.pem
+  - contains:
+      path: spec.template.spec.initContainers[1].env
+      content:
+        name: PGDATABASE
+        value: shop_permesi
+- it: works with the native login as well
+  template: schema-upgrade.yaml
+  documentSelector:
+    path: kind
+    value: Job
+  values:
+  - native_values.yaml
+  set:
+    openbao.agent.enabled: false
+  asserts:
+  - contains:
+      path: spec.template.spec.initContainers[0].env
+      content:
+        name: BAO_ADDR
+        value: https://openbao.example.com:8200
+- it: carries the SQL in parts that a client-side apply accepts
+  template: schema-upgrade.yaml
+  documentIndex: 1
+  asserts:
+  - exists:
+      path: data["upgrade_permesi.sql"]
+  - exists:
+      path: data["act_as_owner.sql"]
+  - exists:
+      path: data["verify_permesi.sql"]
+  - notExists:
+      path: data["02_permesi.sql"]
+- it: needs the address of the database
+  template: schema-upgrade.yaml
+  set:
+    schemaUpgrade.database.host: ""
+  asserts:
+  - failedTemplate:
+      errorPattern: requires schemaUpgrade.database.host
+- it: refuses the ServiceAccount of Permesi
+  template: schema-upgrade.yaml
+  set:
+    schemaUpgrade.serviceAccount.name: permesi
+  asserts:
+  - failedTemplate:
+      errorPattern: needs a ServiceAccount of its own
+- it: refuses an unverified database connection
+  template: schema-upgrade.yaml
+  set:
+    schemaUpgrade.database.sslmode: require
+  asserts:
+  - failedTemplate:
+      errorPattern: requires database.allowUnverifiedTls

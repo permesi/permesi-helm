@@ -48,7 +48,10 @@ class ReleaseFixtureTests(unittest.TestCase):
         stack_chart_path.write_text(yaml.safe_dump(stack_chart))
         self.app = Path(scratch.name) / "app"
         (self.app / "db/sql").mkdir(parents=True)
-        (self.app / "db/sql/00_init.sql").write_text("SELECT 1;\n")
+        self.sql = {"00_init.sql": b"SELECT 1;\n", "upgrade_permesi.sql": b"-- \\ir unused.sql\n\\ir 02_permesi.sql\n",
+                    "02_permesi.sql": b"SELECT 2;\n"}
+        for name, content in self.sql.items():
+            (self.app / "db/sql" / name).write_bytes(content)
         (self.app / "Cargo.toml").write_text(f'[workspace.package]\nversion = "{self.version}"\n')
         def git(*args):
             return subprocess.check_output(["git", "-C", str(self.app), *args], text=True).strip()
@@ -63,9 +66,10 @@ class ReleaseFixtureTests(unittest.TestCase):
 
     def make_archive(self, body=b"SELECT 1;\n", revision=None):
         with tarfile.open(self.archive, "w:gz") as archive:
-            info = tarfile.TarInfo(f"permesi-{revision or self.revision}/db/sql/00_init.sql")
-            info.size = len(body)
-            archive.addfile(info, io.BytesIO(body))
+            for name, content in {**self.sql, "00_init.sql": body}.items():
+                info = tarfile.TarInfo(f"permesi-{revision or self.revision}/db/sql/{name}")
+                info.size = len(content)
+                archive.addfile(info, io.BytesIO(content))
 
     def snapshot(self):
         return {str(path): path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
@@ -87,6 +91,14 @@ class ReleaseFixtureTests(unittest.TestCase):
             self.assertEqual(lock["images"][service]["tag"], self.version)
         for dependency in old["images"].keys() - set(SERVICES):
             self.assertEqual(lock["images"][dependency], old["images"][dependency])
+
+    def test_refresh_gives_the_chart_exactly_the_upgrade_files_of_the_release(self):
+        directory = self.root / "charts/permesi/files/db"
+        directory.mkdir(parents=True)
+        (directory / "of_an_older_release.sql").write_text("SELECT 0;\n")
+        self.update()
+        self.assertEqual({path.name: path.read_bytes() for path in directory.iterdir()},
+                         {name: self.sql[name] for name in ("upgrade_permesi.sql", "02_permesi.sql")})
 
     def test_charts_ci_selects_one_pinned_application_and_always_checks_published_pins(self):
         self.update()

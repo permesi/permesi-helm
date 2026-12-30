@@ -66,6 +66,51 @@ tls:
     remoteKey: ""
     remoteProperty: ""
 
+# Optional Job that applies the SQL of this version before the new Permesi starts. Prepare the
+# database and OpenBao first; see "Upgrade the database with a Job" in the installation guide.
+schemaUpgrade:
+  # While this is on, every change of the pods stops all replicas before it starts new ones.
+  enabled: false
+  image:
+    # Only its psql is used.
+    repository: docker.io/library/postgres
+    tag: "19.0"
+    digest: "sha256:d2c8a7d3d224a9c0335bf9f69ae6ad0b9aa7d88c4b64bab89f0f261332f6d4de"
+    pullPolicy: IfNotPresent
+  database:
+    # Required. A connection pooler does not work here.
+    host: ""
+    port: 5432
+    # <instance>_permesi for a further instance.
+    name: permesi
+    # Anything else also needs database.allowUnverifiedTls.
+    sslmode: verify-full
+    # Private CA of the database. Empty: the public certificate authorities.
+    ca:
+      existingConfigMap: ""
+      key: ca.pem
+  # Address, CA, login mount and audience of OpenBao are those of Permesi.
+  openbao:
+    role: permesi-upgrade
+    credentialsPath: database/creds/permesi-upgrade
+  serviceAccount:
+    create: true
+    annotations: {}
+    # Default: <fullname>-upgrade. It must not be the one of Permesi.
+    name: ""
+  # Ends an attempt, which undoes an unfinished upgrade. Not more than permesi_upgrade_seconds of
+  # the OpenTofu module, because OpenBao ends the login then.
+  timeoutSeconds: 900
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
 # Admission token claims. The approved Genesis signing keys and the minimum
 # accepted version come from the core OpenBao authority record
 # (secret/permesi/admission-authority), not from Genesis or a CA bundle.

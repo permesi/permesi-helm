@@ -13,7 +13,7 @@ import sys
 import yaml
 
 from openbao_release import promote
-from release_fixture import DIGEST, ROOT, SERVICES, SHA, VERSION, validate
+from release_fixture import DIGEST, ROOT, SERVICES, SHA, VERSION, validate, write_upgrade_sql
 
 
 def version_tuple(value):
@@ -63,6 +63,9 @@ def apply(root, app, archive, version, revision, images, chart_version=None):
             if dest.is_file() and (root / relative).is_file() and dest.name != "Chart.lock" and dest.suffix != ".tgz":
                 if dest.read_bytes() != (root / relative).read_bytes():
                     shutil.copyfile(dest, root / relative)
+        # A release may add or drop a SQL file, which the loop above leaves out.
+        sql = {path.name: path.read_bytes() for path in (tree / "charts/permesi/files/db").glob("*.sql")}
+        write_upgrade_sql(root, sql)
         subprocess.run(["helm", "dependency", "update", "--skip-refresh", root / "charts/permesi-stack"], check=True)
 
 

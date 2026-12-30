@@ -31,7 +31,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "scripts/quickstart/tests/real-agent-approle.py"
 APPLICATION = "https://github.com/permesi/permesi.git"
-SCENARIOS = ("kubernetes", "renewal", "restarts", "relogin", "outage", "cap", "instances")
+SCENARIOS = ("kubernetes", "renewal", "restarts", "relogin", "outage", "cap", "instances", "upgrade")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RUNNING = set()
 STOP = {"signal": 0, "hold": False}
@@ -270,6 +270,9 @@ def main():
             for reference in args.images.values():
                 run(args.runtime, "image", "inspect", reference)
             checkout, commit = application(args, work)
+            if "upgrade" in args.scenarios and not (checkout / "openbao/contrib/opentofu/upgrade.tf").is_file():
+                say("SKIP upgrade: the application revision has no login for the Job")
+                args.scenarios.remove("upgrade")
             if "instances" in args.scenarios:  # signs in with a real OPAQUE client
                 run("cargo", "build", "--quiet", "--locked", "--release", "--manifest-path",
                     ROOT / "scripts/quickstart/admission/Cargo.toml", "--target-dir", work / "admission")

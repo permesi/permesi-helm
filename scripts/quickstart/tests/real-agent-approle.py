@@ -17,7 +17,9 @@ Scenarios are independent and may run at the same time in separate namespaces:
   cap       the issuer token reaches its cap; installs through permesi-stack
   instances two instances with their own hostnames on one PostgreSQL and one OpenBao: sign in
             to both, and neither reaches the data, keys or secrets of the other
-The first two and the first instance use Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
+  upgrade   the chart's Job upgrades a used database of the previous release: it waits for a
+            connected session, fails once, succeeds, and changes nothing when it runs again
+The first two, upgrade and the first instance use Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
 All but kubernetes and restarts shorten TTLs on their own OpenBao only.
 
 Needs kubectl, helm, bao, tofu, openssl and podman or docker on the kind host. Only
@@ -44,6 +46,7 @@ import time
 ROOT = Path(__file__).resolve().parents[3]
 SERVICES = ("permesi", "genesis")
 HOSTS = {"permesi": "auth.permesi.localhost", "genesis": "genesis.permesi.localhost"}
+APPLICATION = "https://github.com/permesi/permesi.git"
 SPENT = "error looking up wrapped secret ID"
 START = time.monotonic()
 FAILED = []
@@ -85,7 +88,7 @@ class Stack:
         self.forwards = []
         self.instance = ""
         # The services whose Agent logs in with Kubernetes auth; the others use AppRole.
-        self.kubernetes = SERVICES if args.scenario in ("kubernetes", "renewal", "instances") else ()
+        self.kubernetes = SERVICES if args.scenario in ("kubernetes", "renewal", "instances", "upgrade") else ()
         self.replicas = 2
         self.reviewer = args.namespace + "-reviewer"
         self.hosts = {service: [host] for service, host in HOSTS.items()}
@@ -171,6 +174,8 @@ class Stack:
         self.source = source
         self.owners = {service: secrets.token_hex(16) for service in SERVICES}
         files = {path.name: path.read_text() for path in (source / "db/sql").glob("*.sql")}
+        if self.args.scenario == "upgrade":
+            files = self.previous_sql()
         init = (source / "openbao/contrib/opentofu/tests/live_postgres_init.sh").read_text()
         images = {name: f"{image['repository']}@{image['digest']}" for name, image in json.loads(
             (ROOT / "scripts/quickstart/openbao-images.json").read_text()).items()}
@@ -236,6 +241,16 @@ class Stack:
             time.sleep(.5)
         raise RuntimeError("OpenBao did not become reachable")
 
+    def previous_sql(self):
+        """Read the SQL of the release before the last schema change, which the application's own test names."""
+        git = ["git", "-C", self.args.app_source]
+        test = run([*git, "show", f"{self.args.app_revision}:services/permesi/tests/integration_server/upgrade.rs"])
+        release = re.search(r'const PREVIOUS_RELEASE: &str = "([0-9.]+)"', test)[1]
+        run([*git, "fetch", "--quiet", "--depth", "1", "--", APPLICATION, f"refs/tags/{release}"])
+        commit = run([*git, "rev-parse", "FETCH_HEAD^{commit}"])
+        names = run([*git, "ls-tree", "--name-only", commit, "db/sql/"]).split()
+        return {Path(name).name: run([*git, "show", f"{commit}:{name}"]) + "\n" for name in names if name.endswith(".sql")}
+
     def forward(self, target, port):
         """Forward a free local port; kubectl picks it, so scenarios that run together cannot collide."""
         log = self.work / f"port-forward-{len(self.forwards)}.log"
@@ -287,6 +302,9 @@ class Stack:
                     {"namespace": self.args.namespace, "service_account": self.object(service)})
             for service in SERVICES:
                 env[f"TF_VAR_{service}_dns_sans"] = json.dumps(self.hosts[service])
+        if self.args.scenario == "upgrade":
+            env["TF_VAR_permesi_kubernetes_upgrade"] = json.dumps(
+                {"namespace": self.args.namespace, "service_account": "permesi-upgrade"})
         providers = Path(self.args.app_source) / "openbao/contrib/opentofu/.terraform/providers"
         plugins = [f"-plugin-dir={providers.resolve()}"] if providers.is_dir() else []
         if self.instance:
@@ -333,9 +351,9 @@ class Stack:
         run(["helm", "--kube-context", self.args.context, "-n", self.args.namespace, "upgrade", "--install",
              release, chart, "-f", path])
 
-    def install(self, ttl="24h", umbrella=False, kubernetes=None):
+    def install(self, ttl="24h", umbrella=False, kubernetes=None, services=SERVICES, permesi=None):
         components = {}
-        for service in SERVICES:
+        for service in services:
             source = {"existingSecret": self.object(f"{service}-openbao-role-ids")}
             values = {
                 "fullnameOverride": self.object(service), "replicaCount": self.replicas, "serviceAccount": {"automount": False},
@@ -359,6 +377,7 @@ class Stack:
                                   "opaqueServerId": self.names["oidc"].removeprefix("https://")}
                 values["extraEnv"] = [{"name": "PERMESI_SIGNUP_" + name, "value": value} for name, value in (
                     ("MODE", "restricted"), ("ALLOWED_DOMAINS", "example.test"), ("DEVELOPMENT_DOMAINS", "example.test"))]
+                values |= permesi or {}
             else:
                 values["admissionSigningVersion"] = 1
             components[service] = values
@@ -829,6 +848,73 @@ def scenario_instances(stack):
                   f"the database login of {service} of {name} opens only its own database")
 
 
+def scenario_upgrade(stack):
+    revision = lambda: int(stack.psql("permesi", "-c", "SELECT max(revision) FROM schema_revisions"))
+    target = int(re.search(r"target CONSTANT INTEGER := (\d+);", (stack.source / "db/sql/upgrade_permesi.sql").read_text())[1])
+    before = revision()
+    check(before < target, f"the database starts with revision {before}, before {target}")
+    stack.psql("permesi", "-c", "INSERT INTO users (email, opaque_registration_record, status) VALUES ('a@example.test', '\\x01', 'active')")
+    stack.psql("permesi", "-f", "-", input=(stack.source / "db/sql/separate_owner.sql").read_text())
+
+    def session(user, password, sql):
+        """Keep one database session open, as `user` or as the administrator."""
+        script = 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -X -h 127.0.0.1 -U "$1" -d permesi -c "$2"'
+        process = subprocess.Popen([*stack.k, "exec", "-i", "postgres", "--", "sh", "-c", script, "sh", user, sql],
+                                   stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, text=True)
+        process.stdin.write(password + "\n")
+        process.stdin.close()
+        stack.forwards.append(process)
+
+    def end(marker):
+        stack.psql("permesi", "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                   f"WHERE query LIKE '%{marker}%' AND pid <> pg_backend_pid()")
+
+    def install(**changes):
+        stack.install(services=("permesi",), permesi={"schemaUpgrade": {
+            "enabled": True, "database": {"host": "postgres", "sslmode": "disable"}, **changes}})
+        job, = [item for item in stack.get("jobs")["items"]]
+        return job["metadata"]["name"]
+
+    def said(job):
+        return stack.kube("logs", "-l", f"job-name={job}", "-c", "upgrade", "--tail=-1", check=False).stdout
+
+    def finished(job, field):
+        return stack.get("job", job)["status"].get(field, 0)
+
+    # A replica of the old version that is still connected.
+    login = json.loads(stack.bao("read", "-format=json", "database/creds/permesi"))["data"]
+    session(login["username"], login["password"], "SELECT pg_sleep(600) AS old_replica")
+    # Locks a table the upgrade changes. An administrator does not count as Permesi.
+    session("postgres", base64.b64decode(stack.get("secret", "fixture")["data"]["admin"]).decode(),
+            "BEGIN; LOCK TABLE users; SELECT pg_sleep(600) AS table_lock")
+    job = install()
+    wait(lambda: "still connected" in said(job), 120, "the Job waits while a Permesi is connected")
+    check(revision() == before and not any(map(ready, stack.pods("permesi"))), "nothing has changed and no new pod is Ready")
+    end("old_replica")
+    wait(lambda: finished(job, "failed"), 120, "an attempt that cannot finish fails")
+    check(revision() == before, "the failed attempt left the old schema in place")
+    end("table_lock")
+    wait(lambda: finished(job, "succeeded"), 180, "the next attempt upgrades the schema")
+    check(revision() == target, f"the schema has revision {target}")
+    check(stack.psql("permesi", "-c", "SELECT count(*) FROM users WHERE email = 'a@example.test'") == "1", "the data is still there")
+    wait(lambda: len(stack.pods("permesi")) == 2 and all(map(ready, stack.pods("permesi"))), 360, "Permesi becomes Ready with two replicas")
+    leftover = "SELECT count(*) FROM pg_auth_members WHERE roleid = 'permesi_schema_owner'::regrole AND member::regrole::text LIKE '%v-%'"
+    # The login of the failed attempt lasts until its token expires.
+    check(int(stack.psql("permesi", "-c", leftover)) <= finished(job, "failed"), "the successful Job ended its database login")
+
+    pods = {pod["metadata"]["name"] for pod in stack.pods("permesi")}
+    again = install(timeoutSeconds=600)
+    wait(lambda: finished(again, "succeeded"), 120, "the Job runs again while Permesi is connected")
+    check(again != job and "nothing to do" in said(again), "it finds the schema up to date")
+    check(pods == {pod["metadata"]["name"] for pod in stack.pods("permesi")}, "Permesi keeps running")
+    served = {address["targetRef"]["name"] for part in stack.get("endpoints", "permesi").get("subsets", [])
+              for address in part.get("addresses", []) + part.get("notReadyAddresses", [])}
+    check(served == pods, "the Service sends requests only to Permesi")
+    for role, account, answer in (("permesi-upgrade", "permesi-upgrade", "accepted"), ("permesi-upgrade", "permesi", "refused"),
+                                  ("permesi-agent", "permesi-upgrade", "refused")):
+        check(stack.kubernetes_login(role, account) == answer, f"the role {role}: the ServiceAccount {account} is {answer}")
+
+
 def audit(stack):
     """Check the server's record of every SecretID request, and the pod logs."""
     entries = [e for e in stack.audit() if e["type"] == "response" and not e.get("error")
@@ -852,7 +938,7 @@ def audit(stack):
 
 
 SCENARIOS = {"kubernetes": scenario_kubernetes, "renewal": scenario_renewal, "restarts": scenario_restarts, "relogin": scenario_relogin,
-             "outage": scenario_outage, "cap": scenario_cap, "instances": scenario_instances}
+             "outage": scenario_outage, "cap": scenario_cap, "instances": scenario_instances, "upgrade": scenario_upgrade}
 
 
 def main():

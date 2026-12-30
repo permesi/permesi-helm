@@ -15,6 +15,8 @@ import subprocess
 
 import yaml
 
+from release_fixture import write_upgrade_sql
+
 ROOT = Path(__file__).resolve().parents[2]
 SERVICES = ("permesi", "genesis", "web")
 
@@ -77,6 +79,8 @@ def main():
         values["image"].update(identity)
         values["image"]["pullPolicy"] = "Never"
         values_path.write_text(yaml.safe_dump(values, sort_keys=False))
+    write_upgrade_sql(args.destination, {path.name: path.read_bytes()
+                                         for path in (args.app_source / "db/sql").glob("*.sql")})
     stack_path = args.destination / "charts/permesi-stack/values.yaml"
     stack = yaml.safe_load(stack_path.read_text())
     for service, identity in images.items():

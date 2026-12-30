@@ -12,6 +12,7 @@ on:
       - .github/workflows/release-bump-pr.yml
       - .ct.yaml
       - .github/workflows/charts-ci.yml
+      - .github/actions/chart-dependencies/**
       - .github/workflows/release.yml
       - .github/scripts/**
       - .justfile
@@ -173,7 +174,7 @@ jobs:
             echo "real_deps_needed=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          changed="$(git diff --name-only "origin/${TARGET_BRANCH}"...HEAD -- charts docs/examples scripts/quickstart scripts/ci .github/workflows/charts-ci.yml .ct.yaml .justfile)"
+          changed="$(git diff --name-only "origin/${TARGET_BRANCH}"...HEAD -- charts docs/examples scripts/quickstart scripts/ci .github/workflows/charts-ci.yml .github/actions/chart-dependencies .ct.yaml .justfile)"
           if [[ -n "${changed}" ]]; then
             echo "real_deps_needed=true" >> "$GITHUB_OUTPUT"
           else
@@ -279,8 +280,12 @@ jobs:
           BASE_REF: origin/${{ needs.lint.outputs.target_branch }}
         run: bash scripts/ci/kind-smoke.sh
 
-  real-dependencies:
-    # Exact quickstart entry points against real PostgreSQL + dev OpenBao.
+  qualification:
+    outputs:
+      app_revision: ${{ steps.fixture.outputs.app_revision }}
+      development: ${{ env.DEVELOPMENT }}
+      artifact_id: ${{ steps.bundle.outputs.artifact-id }}
+    # Resolve once so each disposable cluster uses exactly the same SQL and images.
     # Not gated on `ct list-changed` (script-only changes must also run).
     runs-on: ubuntu-latest
     needs: lint
@@ -292,24 +297,23 @@ jobs:
       DEVELOPMENT: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
-
-      - uses: actions/setup-python@v7
-        with:
-          python-version: '3.12'
+          persist-credentials: false
 
       - name: Resolve qualification revision
         id: fixture
         run: |
+          python3 -m venv "$RUNNER_TEMP/chart-tools"
+          source "$RUNNER_TEMP/chart-tools/bin/activate"
           python3 -m pip install -r scripts/ci/requirements.txt
           args=()
           if [[ "$DEVELOPMENT" == true ]]; then args+=(--development); fi
           python3 scripts/ci/check-release-fixture.py "${args[@]}" --github-output "$GITHUB_OUTPUT"
 
       - name: Checkout the exact application and SQL (read-only)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: permesi/permesi
           ref: ${{ steps.fixture.outputs.app_revision }}
@@ -317,14 +321,21 @@ jobs:
           persist-credentials: false
 
       - name: Setup Helm
-        uses: azure/setup-helm@v5
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
         with:
           version: v3.16.4
 
-      - name: Setup Rust for the real OPAQUE smoke client
-        uses: dtolnay/rust-toolchain@v1
+      - uses: ./application/.github/actions/rust-toolchain
         with:
-          toolchain: stable
+          targets: ${{ env.DEVELOPMENT == 'true' && 'x86_64-unknown-linux-musl wasm32-unknown-unknown' || '' }}
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          shared-key: chart-qualification-${{ env.DEVELOPMENT }}
+          save-if: ${{ github.event_name == 'push' }}
+          workspaces: |
+            application -> target
+            scripts/quickstart/admission -> target
 
       - name: Setup Node for the development frontend
         if: env.DEVELOPMENT == 'true'
@@ -341,9 +352,14 @@ jobs:
         if: env.DEVELOPMENT == 'true'
         env:
           APP_SHA: ${{ steps.fixture.outputs.app_revision }}
+          DEVELOPMENT_CARGO_TARGET: ${{ github.workspace }}/application/target
+        run: bash scripts/ci/build-development-archives.sh
+
+      - name: Build the real OPAQUE smoke client for the quickstart and packaged stack
         run: |
-          rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
-          bash scripts/ci/build-development-archives.sh
+          cargo build --locked --release --manifest-path scripts/quickstart/admission/Cargo.toml
+          mkdir -p archives
+          install -m 0755 scripts/quickstart/admission/target/release/quickstart-admission archives/
 
       - name: Validate quickstart chart contracts
         run: |
@@ -351,43 +367,73 @@ jobs:
           helm lint scripts/quickstart/chart --set acknowledgeDevelopment=true
           helm unittest scripts/quickstart/chart
 
-      - name: Setup Kind
-        uses: helm/kind-action@v1
+      - name: Share this run's client and development archives
+        id: bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          cluster_name: chart-dependencies
-          version: v0.27.0
-          node_image: kindest/node:v1.32.2
-          kubectl_version: v1.32.2
-          wait: 300s
+          name: qualification-${{ steps.fixture.outputs.app_revision }}-${{ github.run_attempt }}
+          path: archives/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
 
-      - name: Verify the cluster image identities and prepare the development chart copy
-        if: env.DEVELOPMENT == 'true'
-        env:
-          APP_SHA: ${{ steps.fixture.outputs.app_revision }}
-        run: python3 scripts/ci/load-candidate-archives.py --cluster chart-dependencies --application-only
-
-      - name: Select the fully paired test fixture
-        run: |
-          fixture="$GITHUB_WORKSPACE"
-          if [[ "$DEVELOPMENT" == true ]]; then fixture="$RUNNER_TEMP/fixture"; fi
-          echo "QS_FIXTURE=$fixture" >> "$GITHUB_ENV"
-          echo "QS_APP_SOURCE=$GITHUB_WORKSPACE/application" >> "$GITHUB_ENV"
-
+  real-dependencies:
+    runs-on: ubuntu-latest
+    needs: qualification
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/chart-dependencies
+        with:
+          revision: ${{ needs.qualification.outputs.app_revision }}
+          development: ${{ needs.qualification.outputs.development }}
+          artifact-id: ${{ needs.qualification.outputs.artifact_id }}
       - name: Run real-dependency quickstart (install + verify + rerun)
         shell: bash
         run: bash "$QS_FIXTURE/scripts/ci/real-dependencies.sh"
 
+  real-configuration:
+    runs-on: ubuntu-latest
+    needs: qualification
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/chart-dependencies
+        with:
+          revision: ${{ needs.qualification.outputs.app_revision }}
+          development: ${{ needs.qualification.outputs.development }}
+          artifact-id: ${{ needs.qualification.outputs.artifact_id }}
       - name: Test custom endpoints and bootstrap lifecycle
         run: |
           python3 "$QS_FIXTURE/scripts/quickstart/tests/real-configuration-regressions.py" \
             --context "$(kubectl config current-context)" --namespace qv-config-ci --release config \
             --app-source "$QS_APP_SOURCE"
 
+  real-packaged:
+    runs-on: ubuntu-latest
+    needs: qualification
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/chart-dependencies
+        with:
+          revision: ${{ needs.qualification.outputs.app_revision }}
+          development: ${{ needs.qualification.outputs.development }}
+          artifact-id: ${{ needs.qualification.outputs.artifact_id }}
       - name: Qualify the packaged embedded umbrella
         run: |
           python3 scripts/quickstart/tests/real-packaged-stack.py \
             --context "$(kubectl config current-context)" --app-source "$QS_APP_SOURCE" --fixture "$QS_FIXTURE" \
-            --admission-bin "$RUNNER_TEMP/quickstart-admission/release/quickstart-admission"
+            --admission-bin "$QS_ADMISSION_BIN"
 
   agent-login:
     # The live Agent login tests, with the released images on develop and main, and with the
@@ -396,11 +442,10 @@ jobs:
     # runner because the timing checks need the CPU.
     name: agent-login (${{ matrix.scenario }})
     runs-on: ubuntu-latest
-    needs: lint
-    if: needs.lint.outputs.real_deps_needed == 'true'
+    needs: qualification
     timeout-minutes: 60
     env:
-      DEVELOPMENT: ${{ github.ref != 'refs/heads/main' && github.ref != 'refs/heads/develop' }}
+      DEVELOPMENT: ${{ needs.qualification.outputs.development }}
     strategy:
       fail-fast: false
       matrix:
@@ -410,7 +455,7 @@ jobs:
           '["kubernetes", "renewal", "restarts", "relogin", "outage", "cap", "instances", "upgrade"]' || '["kubernetes", "upgrade"]') }}
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -419,55 +464,37 @@ jobs:
         with:
           install: false
 
-      # A chart may need an application that is not released yet.
-      - name: Resolve the development application
-        id: fixture
+      - name: Checkout the paired development application
         if: env.DEVELOPMENT == 'true'
-        run: |
-          python3 -m pip install --break-system-packages -r scripts/ci/requirements.txt
-          python3 scripts/ci/check-release-fixture.py --development --github-output "$GITHUB_OUTPUT"
-
-      - name: Checkout the development application
-        if: env.DEVELOPMENT == 'true'
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: permesi/permesi
-          ref: ${{ steps.fixture.outputs.app_revision }}
+          ref: ${{ needs.qualification.outputs.app_revision }}
           path: application
           persist-credentials: false
 
-      - name: Setup Rust for the development application
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         if: env.DEVELOPMENT == 'true'
-        uses: dtolnay/rust-toolchain@v1
         with:
-          toolchain: stable
+          artifact-ids: ${{ needs.qualification.outputs.artifact_id }}
+          merge-multiple: true
+          path: archives
 
-      - name: Setup Node for the development frontend
-        if: env.DEVELOPMENT == 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
-        with:
-          node-version: 24
-          package-manager-cache: false
-
-      - name: Setup the development MUSL compiler
-        if: env.DEVELOPMENT == 'true'
-        uses: ./application/.github/actions/ensure-musl-toolchain
-
-      - name: Build the development images
+      - name: Import the paired development images
         if: env.DEVELOPMENT == 'true'
         env:
-          APP_SHA: ${{ steps.fixture.outputs.app_revision }}
+          APP_SHA: ${{ needs.qualification.outputs.app_revision }}
         run: |
-          rustup target add x86_64-unknown-linux-musl wasm32-unknown-unknown
-          bash scripts/ci/build-development-archives.sh
+          set -euo pipefail
           for service in permesi genesis; do
+            podman load -i "archives/application-$service.tar"
             podman save "localhost/permesi-candidate/$service:$APP_SHA" | docker load
           done
 
       - name: Run the scenario on a disposable cluster
         env:
           SCENARIO: ${{ matrix.scenario }}
-          APP_SHA: ${{ steps.fixture.outputs.app_revision }}
+          APP_SHA: ${{ needs.qualification.outputs.app_revision }}
         run: |
           args=()
           if [[ "$DEVELOPMENT" == true ]]; then
@@ -487,7 +514,10 @@ jobs:
       - lint
       - install
       - kind-smoke
+      - qualification
       - real-dependencies
+      - real-configuration
+      - real-packaged
       - agent-login
     runs-on: ubuntu-latest
     steps:

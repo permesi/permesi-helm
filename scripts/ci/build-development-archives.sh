@@ -15,7 +15,8 @@ for path in dist-bin apps/web/dist; do
 done
 work=$(mktemp -d "${RUNNER_TEMP:?}/development-app.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-export CARGO_TARGET_DIR="$work/target"
+# Charts CI restores Cargo dependencies here. Keep the staged binaries and web output fresh.
+export CARGO_TARGET_DIR="${DEVELOPMENT_CARGO_TARGET:-$work/target}"
 cargo build --locked --release --target x86_64-unknown-linux-musl \
   --features telemetry -p permesi -p genesis --bin permesi --bin genesis
 mkdir dist-bin

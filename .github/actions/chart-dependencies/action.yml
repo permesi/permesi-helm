@@ -1,0 +1,61 @@
+name: Prepare chart dependencies
+description: Pair the exact application SQL and images with a fresh Kind cluster and the shared smoke client
+inputs:
+  revision:
+    description: Validated application commit
+    required: true
+  artifact-id:
+    description: Qualification artifact from the build job in this run
+    required: true
+  development:
+    description: Load the locally built images instead of the published pins
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      with:
+        repository: permesi/permesi
+        ref: ${{ inputs.revision }}
+        path: application
+        persist-credentials: false
+
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        merge-multiple: true
+        path: archives
+
+    - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5
+      with:
+        version: v3.16.4
+
+    - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+      with:
+        cluster_name: chart-dependencies
+        version: v0.27.0
+        node_image: kindest/node:v1.32.2
+        kubectl_version: v1.32.2
+        wait: 300s
+
+    - name: Select the paired fixture and verify development manifests in Kind
+      shell: bash
+      env:
+        DEVELOPMENT: ${{ inputs.development }}
+        APP_SHA: ${{ inputs.revision }}
+      run: |
+        set -euo pipefail
+        [[ "$(git -C application rev-parse HEAD)" == "$APP_SHA" ]]
+        python3 -m venv "$RUNNER_TEMP/chart-tools"
+        source "$RUNNER_TEMP/chart-tools/bin/activate"
+        python3 -m pip install -r scripts/ci/requirements.txt
+        echo "$VIRTUAL_ENV/bin" >> "$GITHUB_PATH"
+        fixture="$GITHUB_WORKSPACE"
+        if [[ "$DEVELOPMENT" == true ]]; then
+          python3 scripts/ci/load-candidate-archives.py --cluster chart-dependencies --application-only
+          fixture="$RUNNER_TEMP/fixture"
+        fi
+        install -m 0755 archives/quickstart-admission "$RUNNER_TEMP/quickstart-admission"
+        echo "QS_ADMISSION_BIN=$RUNNER_TEMP/quickstart-admission" >> "$GITHUB_ENV"
+        echo "QS_FIXTURE=$fixture" >> "$GITHUB_ENV"
+        echo "QS_APP_SOURCE=$GITHUB_WORKSPACE/application" >> "$GITHUB_ENV"

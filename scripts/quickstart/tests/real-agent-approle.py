@@ -509,12 +509,13 @@ def scenario_kubernetes(stack):
               for name, text in stack.certificates_served("-ext", "subjectAltName").items()}
     check(served == {name: sorted(stack.hosts[pod["metadata"]["labels"]["app.kubernetes.io/name"]])
                      for name, pod in pods.items()}, "every certificate carries exactly its service's custom hostnames")
-    # OpenBao checks the login token at every renewal. Kubernetes replaces it only after
-    # 80% of its life, so the last fifth must cover the longest OpenBao token.
+    # OpenBao checks the login token at every renewal, and Kubernetes replaces it only after 80% of
+    # its life. The last fifth covers two terms of an OpenBao token, as the install guide asks for;
+    # after that the Agent logs in again, and nothing restarts.
     for service in SERVICES:
-        longest = int(stack.bao("read", "-field=token_max_ttl", f"auth/kubernetes/role/{service}-agent"))
-        check(longest > 0 and all(stack.login_token_life(pod) / 5 > longest for pod in stack.pods(service)),
-              f"the {service} login token outlives the module's token_max_ttl even just before its replacement")
+        term = int(stack.bao("read", "-field=token_ttl", f"auth/kubernetes/role/{service}-agent"))
+        check(term > 0 and all(stack.login_token_life(pod) / 5 >= 2 * term for pod in stack.pods(service)),
+              f"the last fifth of the {service} login token's life covers two terms of the module's token_ttl")
     victims = [stack.pods(service)[0] for service in SERVICES]
     names, logins = [pod["metadata"]["name"] for pod in victims], stack.logins()
     for pod in victims:

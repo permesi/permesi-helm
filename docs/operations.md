@@ -290,6 +290,7 @@ namespace; Permesi does not call Genesis. Permesi also needs HTTPS (port 443) fo
 | Sign in with GitLab | `gitlab.com` |
 | Sign in with Discord | `discord.com` |
 | Sign in with another Permesi | the host of its issuer |
+| Sign in with a server in your own network (`auth.providers.privateHosts`) | its private address and its port, in a rule of its own |
 | Human check at sign-up | `challenges.cloudflare.com` |
 | Profile images | the S3 endpoint |
 | Telling applications that access ended | the host of each client's sign-out address |

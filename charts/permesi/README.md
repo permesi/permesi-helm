@@ -296,6 +296,8 @@ The chart enforces these invariants at render time:
   `auth.opaqueServerId` are required.
 - `openbao.namespace` requires an OpenBao Agent socket as `openbao.url`.
 - `ingress.enabled` requires `ingress.hosts`.
+- `auth.providers.privateHosts` takes at most 64 exact host names with an optional port, and not together with
+  `PERMESI_PROVIDER_PRIVATE_ADDRESSES`. Set the hosts and `auth.providers.ca` there, not in `extraEnv`.
 - `extraEnv` must not set `PERMESI_OPENBAO_*`, `GENESIS_OPENBAO_*`,
   `PERMESI_ADMISSION_ISS`, `PERMESI_ADMISSION_AUD`, `PERMESI_OIDC_ISSUER`,
   `PERMESI_FRONTEND_BASE_URL` or `PERMESI_OPAQUE_SERVER_ID`; use the chart values

@@ -1628,6 +1628,28 @@ web:
 
 ---
 
+- To let people sign in with a GitLab or another Permesi in your own network, name its exact host. Operators
+  can only enter such a server if it stands here. This needs Permesi 0.7.6; the
+  [application guide](https://github.com/permesi/permesi/blob/main/docs/sign-in-providers.md#the-address-of-a-server)
+  explains the rules.
+
+  ```yaml
+  permesi:
+    auth:
+      providers:
+        # The port is needed unless it is 443. No patterns, no IP addresses, at most 64.
+        privateHosts: [login.corp.example, "gitlab.corp.example:8443"]
+        # Only for a private CA, a ConfigMap with its public certificate:
+        ca:
+          existingConfigMap: corp-ca-public
+          key: ca.pem
+  ```
+
+  With `networkPolicy.enabled` also allow the addresses and ports of these servers under
+  `permesi.networkPolicy.egress`. The chart cannot do it, because a policy knows no host names, and the
+  rule for public addresses in the example leaves out private ones. Permesi reads the certificates when it
+  starts: after a change of the ConfigMap run `kubectl -n permesi rollout restart deployment/permesi`.
+
 ### 5.4 Several instances on one PostgreSQL and one OpenBao
 
 Prepare the databases, the OpenBao namespace and its secrets with the application's

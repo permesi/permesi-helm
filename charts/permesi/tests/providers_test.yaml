@@ -1,0 +1,172 @@
+suite: sign-in servers in the own network
+templates:
+  - deployment.yaml
+values:
+  - published-values.yaml
+tests:
+  - it: leaves both variables out by default
+    asserts: &absent
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PERMESI_PROVIDER_PRIVATE_HOSTS}
+          any: true
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PERMESI_PROVIDER_CA_FILE}
+          any: true
+  - it: also renders with values that were kept from an older chart
+    set:
+      auth.providers: null
+    asserts: *absent
+  - it: joins the hosts without spaces
+    set:
+      auth.providers.privateHosts: [login.corp.example, "Git.corp.example:8443", "keycloak:65535"]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: PERMESI_PROVIDER_PRIVATE_HOSTS
+            value: login.corp.example,Git.corp.example:8443,keycloak:65535
+      - notContains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PERMESI_PROVIDER_CA_FILE}
+          any: true
+  - it: mounts the authorities read-only beside those of the relay
+    set:
+      auth.providers.ca: {existingConfigMap: corp-trust, key: corp.pem}
+      smtp.ca.existingConfigMap: relay-trust
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PERMESI_PROVIDER_CA_FILE, value: /var/run/permesi/provider-ca/ca.pem}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: provider-ca, mountPath: /var/run/permesi/provider-ca, readOnly: true}
+      - contains:
+          path: spec.template.spec.containers[0].volumeMounts
+          content: {name: smtp-ca, mountPath: /var/run/permesi/smtp-ca, readOnly: true}
+      - contains:
+          path: spec.template.spec.volumes
+          content:
+            name: provider-ca
+            configMap:
+              name: corp-trust
+              items: [{key: corp.pem, path: ca.pem}]
+  - it: refuses a pattern
+    set:
+      auth.providers.privateHosts: ["*.corp.example"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses an IP address
+    set:
+      auth.providers.privateHosts: [10.0.0.1]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses a short IP address
+    set:
+      auth.providers.privateHosts: ["10.1:443"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses a hexadecimal IP address
+    set:
+      auth.providers.privateHosts: ["0x7f.1"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses an address with a scheme
+    set:
+      auth.providers.privateHosts: ["https://login.corp.example"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses several hosts in one entry
+    set:
+      auth.providers.privateHosts: ["a.example,b.example"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses a space
+    set:
+      auth.providers.privateHosts: [" a.example"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses an empty entry
+    set:
+      auth.providers.privateHosts: [""]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses port zero
+    set:
+      auth.providers.privateHosts: ["a.example:0"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses a port that is too high
+    set:
+      auth.providers.privateHosts: ["a.example:65536"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses an empty port
+    set:
+      auth.providers.privateHosts: ["a.example:"]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses a final dot
+    set:
+      auth.providers.privateHosts: ["a.example."]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses more than 64 hosts
+    set:
+      auth.providers.privateHosts: [h0.example, h1.example, h2.example, h3.example, h4.example, h5.example, h6.example, h7.example, h8.example, h9.example, h10.example, h11.example, h12.example, h13.example, h14.example, h15.example, h16.example, h17.example, h18.example, h19.example, h20.example, h21.example, h22.example, h23.example, h24.example, h25.example, h26.example, h27.example, h28.example, h29.example, h30.example, h31.example, h32.example, h33.example, h34.example, h35.example, h36.example, h37.example, h38.example, h39.example, h40.example, h41.example, h42.example, h43.example, h44.example, h45.example, h46.example, h47.example, h48.example, h49.example, h50.example, h51.example, h52.example, h53.example, h54.example, h55.example, h56.example, h57.example, h58.example, h59.example, h60.example, h61.example, h62.example, h63.example, h64.example]
+    asserts:
+      - failedTemplate:
+          errorPattern: privateHosts
+  - it: refuses the older option beside the hosts
+    set:
+      auth.providers.privateHosts: [login.corp.example]
+      extraEnv: [{name: PERMESI_PROVIDER_PRIVATE_ADDRESSES, value: "true"}]
+    asserts:
+      - failedTemplate:
+          errorPattern: replaces PERMESI_PROVIDER_PRIVATE_ADDRESSES
+  - it: keeps the older option without the hosts
+    set:
+      extraEnv: [{name: PERMESI_PROVIDER_PRIVATE_ADDRESSES, value: "true"}]
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].env
+          content: {name: PERMESI_PROVIDER_PRIVATE_ADDRESSES, value: "true"}
+  - it: refuses the hosts in extraEnv
+    set:
+      extraEnv: [{name: PERMESI_PROVIDER_PRIVATE_HOSTS, value: login.corp.example}]
+    asserts:
+      - failedTemplate:
+          errorPattern: use the auth.providers values, not extraEnv, for PERMESI_PROVIDER_PRIVATE_HOSTS
+  - it: refuses the file in extraEnv
+    set:
+      extraEnv: [{name: PERMESI_PROVIDER_CA_FILE, value: /x.pem}]
+    asserts:
+      - failedTemplate:
+          errorPattern: use the auth.providers values, not extraEnv, for PERMESI_PROVIDER_CA_FILE
+  - it: refuses an extra mount over the authorities
+    set:
+      auth.providers.ca.existingConfigMap: corp-trust
+      extraVolumeMounts: [{name: external, mountPath: /var/run/permesi/provider-ca}]
+    asserts:
+      - failedTemplate:
+          errorPattern: provider CA mount must not overlap
+  - it: refuses an extra volume with its name
+    set:
+      auth.providers.ca.existingConfigMap: corp-trust
+      extraVolumes: [{name: provider-ca, emptyDir: {}}]
+    asserts:
+      - failedTemplate:
+          errorPattern: provider CA mount reserves the provider-ca

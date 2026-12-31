@@ -9,6 +9,9 @@
 {{- $agentSocketDir := include "permesi.agentSocketDir" . -}}
 {{- $agentTlsDir := include "permesi.agentTlsDir" . -}}
 {{- $mountTls := or $tlsSecret $agentManagesTls -}}
+{{- /* Values kept from an older chart do not have it. */ -}}
+{{- $providers := .Values.auth.providers | default dict -}}
+{{- $providerCa := $providers.ca | default dict -}}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -285,10 +288,18 @@ spec:
               value: {{ .Values.auth.platformAdminTtlSeconds | quote }}
             - name: PLATFORM_RECENT_AUTH_SECONDS
               value: {{ .Values.auth.platformRecentAuthSeconds | quote }}
+            {{- with $providers.privateHosts }}
+            - name: PERMESI_PROVIDER_PRIVATE_HOSTS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- if $providerCa.existingConfigMap }}
+            - name: PERMESI_PROVIDER_CA_FILE
+              value: /var/run/permesi/provider-ca/ca.pem
+            {{- end }}
             {{- with .Values.extraEnv }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
-          {{- if or $mountTls $agentEnabled $nativeEnabled .Values.smtp.ca.existingConfigMap .Values.extraVolumeMounts }}
+          {{- if or $mountTls $agentEnabled $nativeEnabled .Values.smtp.ca.existingConfigMap $providerCa.existingConfigMap .Values.extraVolumeMounts }}
           volumeMounts:
             {{- if $mountTls }}
             - name: tls-bundle
@@ -308,6 +319,11 @@ spec:
             {{- if .Values.smtp.ca.existingConfigMap }}
             - name: smtp-ca
               mountPath: /var/run/permesi/smtp-ca
+              readOnly: true
+            {{- end }}
+            {{- if $providerCa.existingConfigMap }}
+            - name: provider-ca
+              mountPath: /var/run/permesi/provider-ca
               readOnly: true
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
@@ -347,7 +363,7 @@ spec:
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- if or $mountTls $agentEnabled $nativeEnabled .Values.smtp.ca.existingConfigMap .Values.extraVolumes }}
+      {{- if or $mountTls $agentEnabled $nativeEnabled .Values.smtp.ca.existingConfigMap $providerCa.existingConfigMap .Values.extraVolumes }}
       volumes:
         {{- if $mountTls }}
         - name: tls-bundle
@@ -405,6 +421,12 @@ spec:
           configMap:
             name: {{ . | quote }}
             items: [{key: {{ $.Values.smtp.ca.key | quote }}, path: ca.pem}]
+        {{- end }}
+        {{- with $providerCa.existingConfigMap }}
+        - name: provider-ca
+          configMap:
+            name: {{ . | quote }}
+            items: [{key: {{ $providerCa.key | default "ca.pem" | quote }}, path: ca.pem}]
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

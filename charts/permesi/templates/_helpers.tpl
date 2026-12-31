@@ -114,6 +114,33 @@ false
 {{- end -}}
 {{- end -}}
 
+{{/* What Permesi refuses at its start should already stop the installation. */}}
+{{- define "permesi.validateProviders" -}}
+{{- $hosts := (.Values.auth.providers).privateHosts | default list -}}
+{{- if gt (len $hosts) 64 -}}
+{{- fail "permesi: auth.providers.privateHosts takes at most 64 hosts" -}}
+{{- end -}}
+{{- range $hosts -}}
+{{- $host := toString . -}}
+{{- $name := regexReplaceAll ":[0-9]*$" $host "" -}}
+{{- $port := trimPrefix ":" (trimPrefix $name $host) -}}
+{{- $label := "[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?" -}}
+{{- /* A last part that is a number makes it an IP address. */ -}}
+{{- if or (not (regexMatch (printf "^%s(\\.%s)*(:[1-9][0-9]{0,4})?$" $label $label) $host)) (gt (len $name) 253)
+    (gt (int $port) 65535) (regexMatch "(^|\\.)([0-9]+|0[xX][0-9a-fA-F]*)$" $name) -}}
+{{- fail (printf "permesi: auth.providers.privateHosts takes exact host names with an optional port, such as login.corp.example:8443, not %q" $host) -}}
+{{- end -}}
+{{- end -}}
+{{- range .Values.extraEnv -}}
+{{- if has .name (list "PERMESI_PROVIDER_PRIVATE_HOSTS" "PERMESI_PROVIDER_CA_FILE") -}}
+{{- fail (printf "permesi: use the auth.providers values, not extraEnv, for %s" .name) -}}
+{{- end -}}
+{{- if and $hosts (eq (toString .name) "PERMESI_PROVIDER_PRIVATE_ADDRESSES") -}}
+{{- fail "permesi: auth.providers.privateHosts replaces PERMESI_PROVIDER_PRIVATE_ADDRESSES: remove it from extraEnv" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "permesi.validateValues" -}}
 {{- include "permesi.validateOpenbaoAuth" . -}}
 {{- include "permesi.validateMetrics" . -}}
@@ -162,8 +189,19 @@ false
 {{- if .Values.extraEnvFrom -}}
 {{- fail "permesi: use individual extraEnv entries with valueFrom to keep chart-managed settings explicit" -}}
 {{- end -}}
+{{- include "permesi.validateProviders" . -}}
+{{- $cas := list -}}
 {{- if .Values.smtp.ca.existingConfigMap -}}
-{{- $caDir := "/var/run/permesi/smtp-ca" -}}
+{{- $cas = append $cas (list "relay" "smtp-ca") -}}
+{{- end -}}
+{{- if ((.Values.auth.providers).ca).existingConfigMap -}}
+{{- $cas = append $cas (list "provider" "provider-ca") -}}
+{{- end -}}
+{{- range $ca := $cas -}}
+{{- $what := first $ca -}}
+{{- $volume := last $ca -}}
+{{- $caDir := printf "/var/run/permesi/%s" $volume -}}
+{{- with $ -}}
 {{- $dirs := list -}}
 {{- if or (not .Values.config.socketPath) (include "permesi.tlsSecretName" .) -}}
 {{- $dirs = append $dirs (include "permesi.agentTlsDir" .) -}}
@@ -181,12 +219,13 @@ false
 {{- end -}}
 {{- range $dirs -}}
 {{- if eq (include "permesi.dirsOverlap" (list $caDir (clean .))) "true" -}}
-{{- fail "permesi: relay CA mount must not overlap other application paths" -}}
+{{- fail (printf "permesi: %s CA mount must not overlap other application paths" $what) -}}
 {{- end -}}
 {{- end -}}
 {{- range concat .Values.extraVolumes .Values.extraVolumeMounts -}}
-{{- if eq .name "smtp-ca" -}}
-{{- fail "permesi: relay CA mount reserves the smtp-ca volume name" -}}
+{{- if eq .name $volume -}}
+{{- fail (printf "permesi: %s CA mount reserves the %s volume name" $what $volume) -}}
+{{- end -}}
 {{- end -}}
 {{- end -}}
 {{- end -}}

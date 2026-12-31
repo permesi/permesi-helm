@@ -320,6 +320,15 @@ auth:
   # Longest operator elevation, 1 to 46800 seconds; the service refuses other values.
   platformAdminTtlSeconds: 43200
   platformRecentAuthSeconds: 3600
+  # Sign-in servers whose address operators enter. Both need Permesi 0.7.6.
+  providers:
+    # Exact names of servers in your own network that operators may enter, at most 64, with a port
+    # unless it is 443: [login.corp.example, "gitlab.corp.example:8443"]
+    privateHosts: []
+    # More certificate authorities for these servers, beside the usual ones.
+    ca:
+      existingConfigMap: ""
+      key: ca.pem
 
 service:
   enabled: true

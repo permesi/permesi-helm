@@ -1,0 +1,78 @@
+{{- if (.Values.cleanup).enabled }}
+{{- $cleanup := .Values.cleanup -}}
+{{- $name := include "genesis.cleanupName" . -}}
+{{- $account := include "genesis.cleanupServiceAccountName" . -}}
+{{- $context := dict "root" . "job" $cleanup "account" $account -}}
+{{- include "genesis.validateDatabaseJob" (merge (dict "key" "cleanup" "what" "the cleanup"
+    "danger" "the service could log in with its rights") $context) }}
+{{- if $cleanup.serviceAccount.create }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $account }}
+  labels:
+    {{- include "genesis.cleanupLabels" . | nindent 4 }}
+  {{- with $cleanup.serviceAccount.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+automountServiceAccountToken: false
+{{- end }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "genesis.cleanupLabels" . | nindent 4 }}
+spec:
+  schedule: {{ $cleanup.schedule | quote }}
+  # Whatever the time zone of the cluster is: the tables of Genesis have UTC days.
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  # A run that could not start on time still starts within six hours.
+  startingDeadlineSeconds: 21600
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        {{- include "genesis.cleanupSelectorLabels" . | nindent 8 }}
+    spec:
+      backoffLimit: 2
+      # A pod that cannot start has no deadline of its own. Three attempts and the pauses between them.
+      activeDeadlineSeconds: {{ add (mul 3 $cleanup.timeoutSeconds) 300 }}
+      template:
+        metadata:
+          labels:
+            {{- include "genesis.cleanupSelectorLabels" . | nindent 12 }}
+            {{- with $cleanup.podLabels }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          annotations:
+            kubectl.kubernetes.io/default-container: cleanup
+            {{- with $cleanup.podAnnotations }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+        spec:
+          {{- include "genesis.databaseJobPod" $context | nindent 10 }}
+            - name: cleanup
+              image: {{ include "genesis.image" $cleanup.image | quote }}
+              imagePullPolicy: {{ $cleanup.image.pullPolicy }}
+              command: ["/bin/sh", "-c", {{ include "genesis.cleanupScript" . | toJson }}]
+              securityContext:
+                {{- toYaml .Values.securityContext | nindent 16 }}
+              env:
+                {{- include "genesis.databaseJobEnv" $context | nindent 16 }}
+              volumeMounts:
+                {{- include "genesis.databaseJobVolumeMounts" $context | nindent 16 }}
+              resources:
+                {{- toYaml $cleanup.resources | nindent 16 }}
+          containers:
+            - name: finish
+              {{- include "genesis.databaseJobOpenbaoContainer" $context | nindent 14 }}
+              command: ["/bin/sh", "-c", {{ include "genesis.databaseJobFinishScript" . | toJson }}]
+          volumes:
+            {{- include "genesis.databaseJobVolumes" $context | nindent 12 }}
+{{- end }}

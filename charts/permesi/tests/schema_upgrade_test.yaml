@@ -219,3 +219,12 @@ tests:
   asserts:
   - failedTemplate:
       errorPattern: requires pinned images
+- it: does not share its ServiceAccount with the cleanup
+  template: schema-upgrade.yaml
+  set:
+    cleanup.enabled: true
+    cleanup.database.host: database.example.test
+    cleanup.serviceAccount.name: permesi-upgrade
+  asserts:
+  - failedTemplate:
+      errorPattern: must not share the ServiceAccount of the schema upgrade

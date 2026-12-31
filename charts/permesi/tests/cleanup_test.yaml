@@ -1,0 +1,206 @@
+suite: permesi cleanup CronJob
+release:
+  name: permesi
+  namespace: permesi
+templates:
+- cleanup.yaml
+values:
+- published-values.yaml
+set:
+  fullnameOverride: permesi
+  cleanup.enabled: true
+  cleanup.database.host: database.example.test
+  serviceAccount.automount: false
+  openbao.agent.enabled: true
+  openbao.agent.address: https://openbao.example.test:8200
+  openbao.agent.auth.role: permesi-agent
+  openbao.agent.pki.role: permesi-runtime
+  openbao.agent.pki.commonName: permesi.example.test
+  openbao.agent.pki.dnsNames: [permesi.example.test]
+tests:
+- it: is off by default
+  set:
+    cleanup.enabled: false
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: also renders with values that were kept from an older chart
+  set:
+    cleanup: null
+  asserts:
+  - hasDocuments:
+      count: 0
+- it: runs once a day, never twice at the same time, and keeps only a few Jobs
+  documentSelector: &cronjob
+    path: kind
+    value: CronJob
+  asserts:
+  - equal:
+      path: metadata.name
+      value: permesi-cleanup
+  - equal:
+      path: spec.schedule
+      value: 15 0 * * *
+  - equal:
+      path: spec.timeZone
+      value: Etc/UTC
+  - equal:
+      path: spec.concurrencyPolicy
+      value: Forbid
+  - equal:
+      path: spec.successfulJobsHistoryLimit
+      value: 3
+  - equal:
+      path: spec.failedJobsHistoryLimit
+      value: 3
+  - equal:
+      path: spec.jobTemplate.spec.backoffLimit
+      value: 2
+  - equal:
+      path: spec.jobTemplate.spec.activeDeadlineSeconds
+      value: 3000
+  - equal:
+      path: spec.jobTemplate.spec.template.spec.activeDeadlineSeconds
+      value: 900
+  - equal:
+      path: spec.jobTemplate.spec.template.spec.restartPolicy
+      value: Never
+- it: keeps the name short enough for the Jobs
+  documentSelector: *cronjob
+  set:
+    fullnameOverride: a-name-that-is-much-longer-than-a-cronjob-can-have-in-kubernetes
+  asserts:
+  - equal:
+      path: metadata.name
+      value: a-name-that-is-much-longer-than-a-cronjob-ca-cleanup
+- it: runs under an identity of its own that no Service selects
+  documentSelector: *cronjob
+  asserts:
+  - equal:
+      path: spec.jobTemplate.spec.template.spec.serviceAccountName
+      value: permesi-cleanup
+  - equal:
+      path: spec.jobTemplate.spec.template.spec.automountServiceAccountToken
+      value: false
+  - equal:
+      path: spec.jobTemplate.spec.template.metadata.labels["app.kubernetes.io/name"]
+      value: permesi-cleanup
+- it: logs in to OpenBao first, verifies the database certificate and calls one function
+  documentSelector: *cronjob
+  asserts:
+  - contains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[0].env
+      content:
+        name: ROLE
+        value: permesi-cleanup
+  - contains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[0].env
+      content:
+        name: CREDENTIALS
+        value: database/creds/permesi-cleanup
+  - matchRegex:
+      path: spec.jobTemplate.spec.template.spec.initContainers[1].image
+      pattern: ^docker.io/library/postgres@sha256:[0-9a-f]{64}$
+  - matchRegex:
+      path: spec.jobTemplate.spec.template.spec.initContainers[1].command[2]
+      pattern: SELECT public\.daily_cleanup\(\)
+  - equal:
+      path: spec.jobTemplate.spec.template.spec.initContainers[1].securityContext.readOnlyRootFilesystem
+      value: true
+  - contains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[1].env
+      content:
+        name: PGSSLMODE
+        value: verify-full
+  - contains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[1].env
+      content:
+        name: PGSSLROOTCERT
+        value: /login/public-ca.pem
+  - notContains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[1].volumeMounts
+      content:
+        name: openbao-token
+      any: true
+- it: uses a private database CA and the namespace of an instance
+  documentSelector: *cronjob
+  set:
+    cleanup.database.name: shop_permesi
+    cleanup.database.ca.existingConfigMap: database-ca
+    openbao.namespace: shop
+  asserts:
+  - contains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[0].env
+      content:
+        name: BAO_NAMESPACE
+        value: shop
+  - contains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[1].env
+      content:
+        name: PGSSLROOTCERT
+        value: /database-ca/ca.pem
+  - contains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[1].env
+      content:
+        name: PGDATABASE
+        value: shop_permesi
+- it: works with the native login as well
+  documentSelector: *cronjob
+  values:
+  - native_values.yaml
+  set:
+    openbao.agent.enabled: false
+  asserts:
+  - contains:
+      path: spec.jobTemplate.spec.template.spec.initContainers[0].env
+      content:
+        name: BAO_ADDR
+        value: https://openbao.example.com:8200
+- it: needs the address of the database
+  set:
+    cleanup.database.host: ""
+  asserts:
+  - failedTemplate:
+      errorPattern: "permesi: cleanup.enabled requires cleanup.database.host"
+- it: refuses the ServiceAccount of the service
+  set:
+    cleanup.serviceAccount.name: permesi
+  asserts:
+  - failedTemplate:
+      errorPattern: the cleanup needs a ServiceAccount of its own
+- it: refuses the default ServiceAccount
+  set:
+    cleanup.serviceAccount.name: default
+  asserts:
+  - failedTemplate:
+      errorPattern: must be the exact name
+- it: refuses an unverified database connection
+  set:
+    cleanup.database.sslmode: require
+  asserts:
+  - failedTemplate:
+      errorPattern: requires database.allowUnverifiedTls
+- it: refuses to log in without TLS
+  set:
+    openbao.agent.address: http://openbao.example.test:8200
+  asserts:
+  - failedTemplate:
+      errorPattern: needs an https:// address
+- it: refuses an image that can change
+  set:
+    cleanup.image.digest: ""
+  asserts:
+  - failedTemplate:
+      errorPattern: the cleanup requires pinned images
+- it: refuses the database of the other service
+  set:
+    cleanup.database.name: genesis
+  asserts:
+  - failedTemplate:
+      errorPattern: cleanup.database.name
+- it: refuses a schedule that is not one
+  set:
+    cleanup.schedule: daily
+  asserts:
+  - failedTemplate:
+      errorPattern: cleanup.schedule

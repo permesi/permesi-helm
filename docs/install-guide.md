@@ -260,6 +260,7 @@ just test-k8s --keep        # keep the cluster, and print how to inspect and rem
 | `outage` | AppRole delivery stops, then returns |
 | `cap` | The AppRole issuer reaches its token limit |
 | `upgrade` | The Job upgrades a used database of the previous release, after a failed attempt, and runs again without effect |
+| `cleanup` | The CronJobs clean up the databases of two instances without `pg_cron`, their logins open nothing else, and a failed run is visible |
 | `instances` | Two instances share the cluster, database server and OpenBao, and neither can use anything of the other |
 
 Run one at a time: the scenarios check timing, and several clusters at once can make them
@@ -274,8 +275,8 @@ just test-k8s --app-source ../permesi --app-revision HEAD \
 ```
 
 The scenarios are in `scripts/quickstart/tests/real-agent-approle.py`. They start their own
-TLS OpenBao because the quickstart's has none. Charts CI runs `kubernetes` and `upgrade` for every chart
-change, and all scenarios on `develop` and `main`.
+TLS OpenBao because the quickstart's has none. Charts CI runs `kubernetes`, `upgrade` and
+`cleanup` for every chart change, and all scenarios on `develop` and `main`.
 
 `scripts/quickstart/tests/real-browser-upgrade.py` accepts an explicit context,
 absent `qv-browser-*` namespace, application source and generated `--fixture`.
@@ -374,9 +375,9 @@ There are **no application migrations**: apply schemas before the pods start.
 
 ### Version compatibility
 
-Application CI runs against official **PostgreSQL 19**. Production requires a
-pg_cron-capable deployment if you use the canonical scheduled jobs (`cron_jobs.sql`
-+ `check.sql`); stock PostgreSQL does not provide pg_cron.
+Application CI runs against official **PostgreSQL 19**. Both databases need a daily
+cleanup. Use `pg_cron` for it, which stock PostgreSQL does not include, or the
+[CronJobs of the charts](#cleanup-without-pg_cron).
 
 ### Ownership model
 
@@ -478,6 +479,9 @@ with separate unique bootstrap passwords. Either way, owner passwords stay
 static and credential-manager rotation must not change scheduler/schema owners.
 
 ### 2.3 Production scheduler (pg_cron) and verification
+
+This section is about `pg_cron`. If your PostgreSQL does not have it, go on with
+[Cleanup without pg_cron](#cleanup-without-pg_cron). Use one of the two, never both.
 
 An operator `PGPASSFILE` authenticates the operator's psql connection; it does
 **not** configure pg_cron's server-side execution. This guide chooses the
@@ -591,6 +595,106 @@ are unavailable, implement its complete socket `cron.host`, exact
 `pg_ident.conf`/ordered `pg_hba.conf` peer rules and reload workflow instead.
 That alternative was not runtime-qualified here. The disposable Helm quickstart
 intentionally contains no pg_cron scheduler.
+
+#### Cleanup without pg_cron
+
+The `permesi` and the `genesis` chart each have an optional CronJob for the daily cleanup of their
+database, `genesis` at 00:05 UTC and `permesi` at 00:15 UTC. It is off by default. Each run fetches a login
+from OpenBao that lasts minutes and may do nothing but `SELECT public.daily_cleanup()`, and ends it
+afterwards. The function does the same as the job of `pg_cron`.
+
+The CronJobs need Permesi 0.7.6 or later, an OpenBao that the OpenTofu module of Permesi manages, and services that log
+in to OpenBao through the Agent or with native Kubernetes authentication. They use the same address, CA,
+login mount and audience as the service.
+
+**Prepare once**, in this order:
+
+1. Run `cleanup_role.sql` in both databases, as the database administrator. The services keep running.
+
+   ```bash
+   psql -X -h db.example.com -U postgres -d permesi -f db/sql/cleanup_role.sql
+   psql -X -h db.example.com -U postgres -d genesis -f db/sql/cleanup_role.sql
+   ```
+
+   From then on use the SQL files of this Permesi version or a later one: an older `00_init.sql` refuses the
+   new roles. If the script says that somebody else holds a role, or that it has other rights, the name was
+   already in use: drop that role if nothing needs it, and run the script again.
+
+2. Apply the OpenTofu module with the ServiceAccounts of the CronJobs, `<fullname>-cleanup` by default:
+
+   ```bash
+   export TF_VAR_permesi_kubernetes_cleanup='{namespace="permesi",service_account="permesi-cleanup"}'
+   export TF_VAR_genesis_kubernetes_cleanup='{namespace="permesi",service_account="permesi-genesis-cleanup"}'
+   ```
+
+   These are the names of the `permesi-stack` chart installed as `permesi`. A `genesis` chart installed on
+   its own as `genesis` has `genesis-cleanup`. Keep the variables for every later apply; without
+   them the module removes the logins.
+
+3. If you already have CronJobs or ServiceAccounts of your own with these names, delete them now, or Helm
+   stops because they are not its own: `kubectl -n permesi get cronjobs,serviceaccounts` lists them. Then turn
+   the CronJobs on. With the `permesi-stack` chart:
+
+   ```yaml
+   permesi:
+     cleanup:
+       enabled: true
+       database:
+         host: postgres.example.com
+         # Only for a private CA, a ConfigMap with the key ca.pem:
+         ca:
+           existingConfigMap: postgres-ca-public
+   genesis:
+     cleanup:
+       enabled: true
+       database:
+         host: postgres.example.com
+         ca:
+           existingConfigMap: postgres-ca-public
+   ```
+
+   With one of the two charts alone, `cleanup` stands at the top level. If you keep values with
+   `--reuse-values`, use `--reset-then-reuse-values` this time, or the new settings are missing.
+
+4. Run both once and look at the result:
+
+   ```bash
+   kubectl -n permesi get cronjobs
+   kubectl -n permesi create job cleanup-permesi-now --from=cronjob/permesi-cleanup
+   kubectl -n permesi create job cleanup-genesis-now --from=cronjob/permesi-genesis-cleanup
+   kubectl -n permesi wait --for=condition=Complete job/cleanup-permesi-now job/cleanup-genesis-now --timeout=5m
+   kubectl -n permesi logs job/cleanup-permesi-now -c cleanup
+   kubectl -n permesi delete job cleanup-permesi-now cleanup-genesis-now
+   ```
+
+   The log ends with `The cleanup is done.` Then check the database setup:
+
+   ```bash
+   psql -X -h db.example.com -U postgres -d postgres -v ON_ERROR_STOP=1 -v external_cleanup=1 -f db/sql/check.sql
+   ```
+
+If something else ran the cleanup until now, stop it as soon as the Jobs of step 4 worked: delete your own
+CronJobs, or remove the jobs of `pg_cron` with `cron.unschedule`. `check.sql` with `external_cleanup=1` stops
+if `pg_cron` still has such a job for these databases, whatever its name is.
+
+A run never starts while the one before is still going, and it is tried up to three times. Kubernetes keeps
+the last three Jobs that worked and the last three that failed. Watch for failed ones, for example with the
+`kube_job_failed` metric of kube-state-metrics:
+
+```bash
+kubectl -n permesi get jobs -l 'app.kubernetes.io/name in (permesi-cleanup, genesis-cleanup)'
+kubectl -n permesi logs -l app.kubernetes.io/name=genesis-cleanup -c cleanup
+```
+
+A NetworkPolicy that isolates the namespace must let pods with these two labels reach OpenBao, PostgreSQL
+and DNS; the policies of the charts cover only the services.
+
+| Message | What to do |
+| --- | --- |
+| `permission denied` or `Code: 403` in the container `login` | Apply the module with the right namespace and ServiceAccount |
+| `Code: 500` in the container `login` | Run `cleanup_role.sql` in this database first |
+| `permission denied for function` in the container `cleanup` | Run `cleanup_role.sql` in this database again |
+| `Another cleanup of this database is still running` | It tries again. If it stays, something else cleans up too, such as `pg_cron`. Turn one off |
 
 ### 2.4 Schema upgrades and OAuth reapplication
 
@@ -1546,6 +1650,10 @@ helper, and to the requests of the service. It needs the Agent: a direct login o
 no namespace support. For Kubernetes auth, create the auth mount and the roles inside the
 OpenBao namespace. For AppRole, run the bootstrap script with `BAO_NAMESPACE=shop`.
 
+If the instance uses the [cleanup CronJobs](#cleanup-without-pg_cron), run `cleanup_role.sql` in its own two
+databases, apply its own OpenTofu workspace with its ServiceAccounts, and set `cleanup.database.name` to
+`shop_permesi` and `shop_genesis`.
+
 `just test-k8s instances` installs two instances this way, signs in to both and checks that
 neither reaches the databases, keys or secrets of the other.
 
@@ -1818,5 +1926,5 @@ production-safe.
 | Backend crash-loops with DB auth failure | DSN placeholder username/password or DB role misconfigured; check `/v1/database/creds/{permesi,genesis}` issuance from OpenBao |
 | Admission tokens rejected | `permesi.admission` and `genesis.admission` differ, or `genesis.admissionSigningVersion` not published (or withdrawn) in the core admission authority |
 | Leaf cert not reloading | Bundle mounted via `subPath` (pins old file); use directory mount |
-| `check.sql` fails | pg_cron not installed or scheduled jobs not registered |
+| `check.sql` fails | pg_cron not installed or scheduled jobs not registered. With the cleanup CronJobs, add `-v external_cleanup=1` |
 | AppRole login 404 | `openbao.url` names a path that is not the AppRole login (use the origin or `/v1/auth/approle/login`), or the AppRole mount differs |

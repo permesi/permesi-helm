@@ -19,7 +19,9 @@ Scenarios are independent and may run at the same time in separate namespaces:
             to both, and neither reaches the data, keys or secrets of the other
   upgrade   the chart's Job upgrades a used database of the previous release: it waits for a
             connected session, fails once, succeeds, and changes nothing when it runs again
-The first two, upgrade and the first instance use Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
+  cleanup   the CronJobs of two instances clean up a PostgreSQL without pg_cron, over verified TLS;
+            their logins open nothing else, and a run that cannot work is a failed Job
+The first two, upgrade, cleanup and the first instance use Kubernetes auth and one temporary ClusterRoleBinding, the others AppRole.
 All but kubernetes and restarts shorten TTLs on their own OpenBao only.
 
 Needs kubectl, helm, bao, tofu, openssl and podman or docker on the kind host. Only
@@ -88,7 +90,7 @@ class Stack:
         self.forwards = []
         self.instance = ""
         # The services whose Agent logs in with Kubernetes auth; the others use AppRole.
-        self.kubernetes = SERVICES if args.scenario in ("kubernetes", "renewal", "instances", "upgrade") else ()
+        self.kubernetes = SERVICES if args.scenario in ("kubernetes", "renewal", "instances", "upgrade", "cleanup") else ()
         self.replicas = 2
         self.reviewer = args.namespace + "-reviewer"
         self.hosts = {service: [host] for service, host in HOSTS.items()}
@@ -155,7 +157,7 @@ class Stack:
         run(["openssl", "req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-subj",
              "/CN=openbao", "-keyout", self.work / "tls.key", "-out", self.work / "tls.csr"])
         extensions = self.work / "ext"
-        extensions.write_text("subjectAltName=DNS:openbao,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
+        extensions.write_text("subjectAltName=DNS:openbao,DNS:postgres,IP:127.0.0.1\nextendedKeyUsage=serverAuth\n"
                               "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\n")
         run(["openssl", "x509", "-req", "-in", self.work / "tls.csr", "-CA", ca, "-CAkey", key, "-CAcreateserial",
              "-days", "2", "-extfile", extensions, "-out", self.work / "tls.crt"])
@@ -230,6 +232,8 @@ class Stack:
                 "volumeMounts": [{"name": "config", "mountPath": "/config"}, {"name": "tls", "mountPath": "/tls"}]},
                 [{"name": "config", "configMap": {"name": "openbao-config"}},
                  {"name": "tls", "secret": {"secretName": "openbao-tls"}}]))
+        if self.args.scenario == "cleanup":
+            self.database_tls()
         self.kube("wait", "--for=condition=Ready", "pod/postgres", "pod/openbao", "--timeout=240s")
         # Readiness reaches the Service after a short delay.
         self.kube("exec", "openbao", "--", "sh", "-c",
@@ -240,6 +244,16 @@ class Stack:
                 return
             time.sleep(.5)
         raise RuntimeError("OpenBao did not become reachable")
+
+    def database_tls(self):
+        """Give PostgreSQL the test certificate. Its server refuses a key that others can read."""
+        self.kube("wait", "--for=condition=Ready", "pod/postgres", "--timeout=240s")
+        for name in ("tls.crt", "tls.key"):
+            self.kube("exec", "-i", "postgres", "--", "sh", "-c",
+                      'umask 077; cat >"/tmp/data/$1"; chown postgres "/tmp/data/$1"', "sh", name,
+                      input=(self.work / name).read_text())
+        self.psql("postgres", "-c", "ALTER SYSTEM SET ssl_cert_file = 'tls.crt'", "-c", "ALTER SYSTEM SET ssl_key_file = 'tls.key'",
+                  "-c", "ALTER SYSTEM SET ssl = on", "-c", "SELECT pg_reload_conf()")
 
     def previous_sql(self):
         """Read the SQL of the release before the last schema change, which the application's own test names."""
@@ -305,6 +319,10 @@ class Stack:
         if self.args.scenario == "upgrade":
             env["TF_VAR_permesi_kubernetes_upgrade"] = json.dumps(
                 {"namespace": self.args.namespace, "service_account": "permesi-upgrade"})
+        if self.args.scenario == "cleanup":
+            for service in SERVICES:
+                env[f"TF_VAR_{service}_kubernetes_cleanup"] = json.dumps(
+                    {"namespace": self.args.namespace, "service_account": self.object(service) + "-cleanup"})
         providers = Path(self.args.app_source) / "openbao/contrib/opentofu/.terraform/providers"
         plugins = [f"-plugin-dir={providers.resolve()}"] if providers.is_dir() else []
         if self.instance:
@@ -351,7 +369,7 @@ class Stack:
         run(["helm", "--kube-context", self.args.context, "-n", self.args.namespace, "upgrade", "--install",
              release, chart, "-f", path])
 
-    def install(self, ttl="24h", umbrella=False, kubernetes=None, services=SERVICES, permesi=None):
+    def install(self, ttl="24h", umbrella=False, kubernetes=None, services=SERVICES, permesi=None, every=None):
         components = {}
         for service in services:
             source = {"existingSecret": self.object(f"{service}-openbao-role-ids")}
@@ -380,7 +398,7 @@ class Stack:
                 values |= permesi or {}
             else:
                 values["admissionSigningVersion"] = 1
-            components[service] = values
+            components[service] = values | (every or {}).get(service, {})
         if not umbrella:
             for service, values in components.items():
                 self.helm(self.object(service), self.args.charts_dir / service, values)
@@ -916,6 +934,131 @@ def scenario_upgrade(stack):
         check(stack.kubernetes_login(role, account) == answer, f"the role {role}: the ServiceAccount {account} is {answer}")
 
 
+def scenario_cleanup(stack):
+    check(stack.psql("postgres", "-c", "SELECT count(*) FROM pg_available_extensions WHERE name = 'pg_cron'") == "0",
+          "PostgreSQL has no pg_cron")
+    stack.kube("create", "configmap", "database-ca", f"--from-file=ca.pem={stack.work / 'ca.pem'}")
+    shop = stack.further("shop", "shop.example.test")
+    shop.bootstrap_databases()
+    shop.provision()
+    both = {"the first instance": stack, "the second instance": shop}
+    for one in both.values():
+        one.replicas = 1
+        for service in SERVICES:
+            one.psql(one.database(service), "-f", "/db/sql/cleanup_role.sql")
+
+    def install(one, **changes):
+        one.install(every={service: {"cleanup": {"enabled": True, "database": {
+            "host": "postgres", "name": one.database(service), "ca": {"existingConfigMap": "database-ca"}},
+            **changes.get(service, {})}} for service in SERVICES})
+
+    def start(one, service, name):
+        """Run the CronJob now, the way the installation guide says."""
+        job = f"{one.object(service)}-{name}"
+        stack.kube("create", "job", job, f"--from=cronjob/{one.object(service)}-cleanup")
+        return job
+
+    def finished(job, field):
+        return stack.get("job", job)["status"].get(field, 0)
+
+    old = "to_char(now() AT TIME ZONE 'UTC' - interval '30 days', 'YYYY_MM_DD')"
+    days = ("SELECT string_agg((to_date(right(inhrelid::regclass::text, 10), 'YYYY_MM_DD') - (now() AT TIME ZONE 'UTC')::date)::text, ',' "
+            "ORDER BY inhrelid::regclass::text) FROM pg_inherits WHERE inhparent = 'public.tokens'::regclass "
+            "AND inhrelid::regclass::text ~ '[0-9]$'")
+    accounts = "SELECT string_agg(email::text, ',' ORDER BY email::text) FROM users"
+
+    def fill(one):
+        """Leave work for both: an abandoned account, an old day of Genesis, and no tables for the next days."""
+        one.psql(one.database("permesi"), "-c", "INSERT INTO users (email, opaque_registration_record, status, created_at) VALUES "
+                 "('gone@example.test', '\\x01', 'pending_verification', now() - interval '40 days'), "
+                 "('stays@example.test', '\\x01', 'active', now() - interval '40 days') ON CONFLICT DO NOTHING")
+        one.psql(one.database("genesis"), "-c", f"""DO $$ DECLARE day text; BEGIN
+            FOR day IN SELECT inhrelid::regclass::text FROM pg_inherits WHERE inhparent = 'public.tokens'::regclass
+                AND inhrelid::regclass::text ~ '[0-9]$' LOOP EXECUTE 'DROP TABLE ' || day; END LOOP;
+            EXECUTE format('CREATE TABLE %I PARTITION OF tokens FOR VALUES FROM (%L) TO (%L)', 'tokens_' || {old},
+                date_trunc('day', now() - interval '30 days', 'UTC'), date_trunc('day', now() - interval '29 days', 'UTC'));
+            END $$""")
+
+    def state(one):
+        return one.psql(one.database("permesi"), "-c", accounts), one.psql(one.database("genesis"), "-c", days)
+
+    dirty, clean = ("gone@example.test,stays@example.test", "-30"), ("stays@example.test", "0,1,2")
+    for name, one in both.items():
+        fill(one)
+        check(state(one) == dirty, f"{name} has work for both CronJobs")
+        install(one)
+    for name, one in both.items():
+        before = {other: state(rest) for other, rest in both.items() if other != name}
+        jobs = [start(one, service, "now") for service in SERVICES]
+        for job in jobs:
+            wait(lambda: finished(job, "succeeded"), 240, f"the Job {job} succeeds")
+        check(state(one) == clean, f"the abandoned account and the old day of {name} are gone, and the next two days are there")
+        check(all(state(both[other]) == value for other, value in before.items()), "the other instance is unchanged")
+    leftover = ("SELECT count(*) FROM pg_auth_members WHERE roleid::regrole::text LIKE '%\\_cleanup' "
+                "AND member::regrole::text NOT LIKE '%openbao\\_%'")
+    wait(lambda: stack.psql("postgres", "-c", leftover) == "0", 30, "the Jobs ended their database logins")
+
+    for name, one in both.items():
+        for service, other in zip(SERVICES, reversed(SERVICES)):
+            role, account = f"{service}-cleanup", f"{one.object(service)}-cleanup"
+            for caller, wanted in ((account, "accepted"), (one.object(service), "refused"), (f"{one.object(other)}-cleanup", "refused")):
+                check(one.kubernetes_login(role, caller) == wanted, f"the role {role} of {name}: {caller} is {wanted}")
+            check(one.kubernetes_login(f"{service}-agent", account) == "refused", f"{account} is refused as the service")
+            token = one.bao("write", "-field=token", "auth/kubernetes/login", f"role={role}",
+                            f"jwt={stack.kube('create', 'token', account, '--audience=openbao', '--duration=10m')}")
+            for path in (f"database/creds/{service}", f"database/creds/{other}-cleanup", f"secret/{service}/data/config"):
+                answer = one.bao("read", path, token=token, check=False)
+                check(answer.returncode and "Code: 403" in answer.stderr, f"{account} may not read {path}")
+            login = json.loads(one.bao("read", "-format=json", f"database/creds/{role}", token=token))["data"]
+
+            def ask(database, sql):
+                return stack.kube("exec", "-i", "postgres", "--", "sh", "-c",
+                                  'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -X -h 127.0.0.1 -U "$1" -d "$2" -c "$3"',
+                                  "sh", login["username"], database, sql, input=login["password"] + "\n", check=False)
+
+            for database in ("permesi", "genesis", "shop_permesi", "shop_genesis"):
+                answer = ask(database, "SELECT 1")
+                wanted = database == one.database(service)
+                check(answer.returncode == 0 if wanted else "permission denied for database" in answer.stderr,
+                      f"its database login {'opens' if wanted else 'does not open'} {database}")
+            for sql in {"permesi": ("SELECT cleanup_expired_tokens()", "SELECT * FROM users", "DELETE FROM user_sessions", "CREATE TABLE mine ()"),
+                        "genesis": ("SELECT genesis_tokens_rollover(7, 2)", "SELECT * FROM tokens", "DROP TABLE tokens", "CREATE TABLE mine ()")}[service]:
+                answer = ask(one.database(service), sql)
+                check(answer.returncode and re.search("permission denied|must be owner", answer.stderr), f"it may not {sql}")
+            one.bao("token", "revoke", token)
+
+    served = [address["targetRef"]["name"] for item in stack.get("endpoints")["items"] for part in item.get("subsets", [])
+              for address in part.get("addresses", []) + part.get("notReadyAddresses", []) if "targetRef" in address]
+    check(bool(served) and not any("-now" in name for name in served), "no Service sends requests to a Job")
+
+    # A run that cannot work is visible, changes nothing and is repeated on its own. Then the schedule itself.
+    fill(stack)
+    stack.psql("genesis", "-c", "REVOKE EXECUTE ON FUNCTION daily_cleanup() FROM genesis_cleanup")
+    job = start(stack, "genesis", "broken")
+    wait(lambda: any(item["type"] == "Failed" for item in stack.get("job", job)["status"].get("conditions", [])), 300,
+         "a run that cannot work ends as a failed Job")
+    check(finished(job, "failed") == 3, "after three attempts")
+    check("permission denied for function" in stack.kube("logs", "-l", f"job-name={job}", "-c", "cleanup", "--tail=-1"), "its log says why")
+    check(state(stack) == dirty, "nothing has changed")
+    stack.psql("genesis", "-c", "GRANT EXECUTE ON FUNCTION daily_cleanup() TO genesis_cleanup")
+    holder = subprocess.Popen([*stack.k, "exec", "postgres", "--", "psql", "-X", "-U", "postgres", "-d", "genesis", "-c",
+                               "SELECT pg_advisory_lock(hashtext('genesis_tokens_rollover')), pg_sleep(600) AS other_cleanup"],
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    stack.forwards.append(holder)
+    wait(lambda: stack.psql("genesis", "-c", "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted") == "1", 30,
+         "another cleanup is running")
+    job = start(stack, "genesis", "busy")
+    wait(lambda: finished(job, "failed"), 120, "a run that finds it fails")
+    said = stack.kube("logs", "-l", f"job-name={job}", "-c", "cleanup", "--tail=-1")
+    check("Another cleanup of this database is still running" in said and "The cleanup is done" not in said, "its log says so")
+    stack.psql("genesis", "-c", "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE query LIKE '%other_cleanup%' AND pid <> pg_backend_pid()")
+    wait(lambda: finished(job, "succeeded"), 120, "the next attempt works")
+    check(state(stack)[1] == clean[1], "and cleans up")
+    fill(stack)
+    install(stack, **{service: {"schedule": "* * * * *"} for service in SERVICES})
+    wait(lambda: state(stack) == clean, 240, "the schedule starts both CronJobs on its own")
+
+
 def audit(stack):
     """Check the server's record of every SecretID request, and the pod logs."""
     entries = [e for e in stack.audit() if e["type"] == "response" and not e.get("error")
@@ -939,7 +1082,8 @@ def audit(stack):
 
 
 SCENARIOS = {"kubernetes": scenario_kubernetes, "renewal": scenario_renewal, "restarts": scenario_restarts, "relogin": scenario_relogin,
-             "outage": scenario_outage, "cap": scenario_cap, "instances": scenario_instances, "upgrade": scenario_upgrade}
+             "outage": scenario_outage, "cap": scenario_cap, "instances": scenario_instances, "upgrade": scenario_upgrade,
+             "cleanup": scenario_cleanup}
 
 
 def main():

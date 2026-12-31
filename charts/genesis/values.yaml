@@ -58,6 +58,52 @@ database:
       remoteKey: ""
       remoteProperty: ""
 
+# Optional CronJob for the daily cleanup of the database. Only for a PostgreSQL where pg_cron does not do
+# it already. Prepare the database and OpenBao first; see "Cleanup without pg_cron" in the installation guide.
+cleanup:
+  enabled: false
+  # In UTC.
+  schedule: "5 0 * * *"
+  image:
+    # Only its psql is used.
+    repository: docker.io/library/postgres
+    tag: "19.0"
+    digest: "sha256:d2c8a7d3d224a9c0335bf9f69ae6ad0b9aa7d88c4b64bab89f0f261332f6d4de"
+    pullPolicy: IfNotPresent
+  database:
+    # Required.
+    host: ""
+    port: 5432
+    # <instance>_genesis for a further instance.
+    name: genesis
+    # Anything else also needs database.allowUnverifiedTls.
+    sslmode: verify-full
+    # Private CA of the database. Empty: the public certificate authorities.
+    ca:
+      existingConfigMap: ""
+      key: ca.pem
+  # Address, CA, login mount and audience of OpenBao are those of the service.
+  openbao:
+    role: genesis-cleanup
+    credentialsPath: database/creds/genesis-cleanup
+  serviceAccount:
+    create: true
+    annotations: {}
+    # Default: <fullname>-cleanup. It must not be the one of the service.
+    name: ""
+  # Ends an attempt, which undoes an unfinished cleanup; there are up to three. Not more than
+  # cleanup_seconds of the OpenTofu module, because OpenBao ends the login then.
+  timeoutSeconds: 900
+  podAnnotations: {}
+  podLabels: {}
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 500m
+      memory: 256Mi
+
 tls:
   pemBundlePath: /var/run/genesis/tls/bundle.pem
   existingSecret: ""

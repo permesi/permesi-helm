@@ -14,6 +14,9 @@ This chart maps runtime configuration to the same environment variables used by
 - OpenBao auth and KV paths (`PERMESI_OPENBAO_*`)
 - auth/session/outbox/OPAQUE/admin settings
 
+An optional CronJob (`cleanup`) does the daily cleanup of a database without `pg_cron`. Prepare it as the
+[installation guide](../../docs/install-guide.md#cleanup-without-pg_cron) says.
+
 ## Secret handling
 
 For sensitive fields you can use either:

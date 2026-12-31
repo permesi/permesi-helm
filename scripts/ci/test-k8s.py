@@ -31,7 +31,7 @@ import uuid
 ROOT = Path(__file__).resolve().parents[2]
 DRIVER = ROOT / "scripts/quickstart/tests/real-agent-approle.py"
 APPLICATION = "https://github.com/permesi/permesi.git"
-SCENARIOS = ("kubernetes", "renewal", "restarts", "relogin", "outage", "cap", "instances", "upgrade")
+SCENARIOS = ("kubernetes", "renewal", "restarts", "relogin", "outage", "cap", "instances", "upgrade", "cleanup")
 SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
 RUNNING = set()
 STOP = {"signal": 0, "hold": False}
@@ -270,13 +270,17 @@ def main():
             for reference in args.images.values():
                 run(args.runtime, "image", "inspect", reference)
             checkout, commit = application(args, work)
-            if "upgrade" in args.scenarios and not (checkout / "openbao/contrib/opentofu/upgrade.tf").is_file():
-                # It came with 0.7.3. A released application older than that cannot have it.
+            for name, since in (("upgrade", (0, 7, 3)), ("cleanup", (0, 7, 6))):
+                if name not in args.scenarios or (checkout / f"openbao/contrib/opentofu/{name}.tf").is_file():
+                    continue
+                # A released application older than the one that brought it cannot have it.
                 version = re.search(r'^version = "(\d+)\.(\d+)\.(\d+)', (checkout / "Cargo.toml").read_text(), re.M)
-                if not version or tuple(map(int, version.groups())) >= (0, 7, 3):
-                    raise RuntimeError("the application revision has no login for the upgrade Job")
-                say("SKIP upgrade: the application revision has no login for the Job")
-                args.scenarios.remove("upgrade")
+                if not version or tuple(map(int, version.groups())) >= since:
+                    raise RuntimeError(f"the application revision has no login for the {name} Job")
+                say(f"SKIP {name}: the application revision has no login for the Job")
+                args.scenarios.remove(name)
+            if not args.scenarios:
+                return 0
             if "instances" in args.scenarios:  # signs in with a real OPAQUE client
                 run("cargo", "build", "--quiet", "--locked", "--release", "--manifest-path",
                     ROOT / "scripts/quickstart/admission/Cargo.toml", "--target-dir", work / "admission")

@@ -91,6 +91,14 @@ class ChartContracts(unittest.TestCase):
                 self.assertIn("serviceAccountToken:", renders[0])
                 self.assertNotRegex(renders[0], r"(?i)approle|secret-id|issuer-agent|openbao-issuer|library/python")
 
+    def test_cleanup_templates_are_the_same_in_both_charts(self):
+        """Each chart stands alone, so what the database Jobs share exists twice."""
+        for name in ("_database_job.tpl", "cleanup.yaml"):
+            permesi, genesis = ((ROOT / "charts" / service / "templates" / name).read_text()
+                                for service in ("permesi", "genesis"))
+            with self.subTest(template=name):
+                self.assertEqual(permesi.replace("permesi", "genesis"), genesis.replace("permesi", "genesis"))
+
     def test_approle_example_isolates_the_issuer_in_the_umbrella(self):
         """Render both services through permesi-stack and check who can reach each credential."""
         with tempfile.TemporaryDirectory() as directory:

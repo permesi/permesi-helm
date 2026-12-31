@@ -6,6 +6,10 @@
       "description": "Belongs to the permesi chart: set permesi.schemaUpgrade.",
       "not": {}
     },
+    "cleanup": {
+      "description": "Belongs to the permesi and genesis charts: set permesi.cleanup and genesis.cleanup.",
+      "not": {}
+    },
     "quickstart": {
       "type": "object",
       "properties": {

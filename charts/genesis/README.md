@@ -15,6 +15,9 @@ This chart maps runtime configuration to the same environment variables used by
 - the Transit signing version (`GENESIS_ADMISSION_SIGNING_VERSION`, set via the
   required `admissionSigningVersion`)
 
+An optional CronJob (`cleanup`) does the daily cleanup of a database without `pg_cron`. Prepare it as the
+[installation guide](../../docs/install-guide.md#cleanup-without-pg_cron) says.
+
 ## Secret handling
 
 For sensitive fields you can use either:

@@ -9,29 +9,6 @@
 {{- end -}}
 {{- end -}}
 
-{{/* The Agent already names the address, login mount and CA of OpenBao. */}}
-{{- define "permesi.schemaOpenbaoAddress" -}}
-{{- ternary .Values.openbao.agent.address .Values.openbao.url .Values.openbao.agent.enabled -}}
-{{- end -}}
-
-{{- define "permesi.schemaLoginScript" -}}
-# Logs in as the ServiceAccount of this Job and fetches a database login that lasts minutes.
-set -eu
-umask 077
-token=$(bao write -field=token "auth/$MOUNT/login" "role=$ROLE" jwt=@/var/run/secrets/openbao/token)
-printf '%s' "$token" > /login/token
-BAO_TOKEN=$token bao read -format=json "$CREDENTIALS" > /login/answer
-field() { sed -n "s/^ *\"$1\": \"\([^\"]*\)\",*\$/\1/p" /login/answer; }
-user=$(field username)
-password=$(field password)
-rm /login/answer
-[ -n "$user" ] && [ -n "$password" ] || { echo "OpenBao returned no database login." >&2; exit 1; }
-printf '%s' "$user" > /login/user
-printf '*:*:*:%s:%s\n' "$user" "$password" > /login/pgpass
-# The PostgreSQL image has no public certificate authorities.
-cp /etc/ssl/certs/ca-certificates.crt /login/public-ca.pem
-{{- end -}}
-
 {{- define "permesi.schemaUpgradeScript" -}}
 # Waits until no Permesi is connected, then upgrades the schema in one transaction.
 set -eu
@@ -57,11 +34,6 @@ until psql -X -w -f /sql/upgrade_permesi.sql 2>/tmp/said; do
 done
 {{- end -}}
 
-{{- define "permesi.schemaFinishScript" -}}
-# Ends the token, and the database login with it. Both expire anyway.
-BAO_TOKEN=$(cat /login/token) bao token revoke -self || echo "The login stays valid until it expires."
-{{- end -}}
-
 {{- define "permesi.schemaSqlName" -}}
 {{- /* Two releases whose long names begin alike need names of their own. */ -}}
 {{- $content := include "permesi.fullname" . -}}
@@ -77,35 +49,15 @@ BAO_TOKEN=$(cat /login/token) bao token revoke -self || echo "The login stays va
 {{- end -}}
 
 {{- define "permesi.validateSchemaUpgrade" -}}
-{{- with .Values.schemaUpgrade -}}
-{{- if .enabled -}}
-{{- $agent := $.Values.openbao.agent -}}
-{{- if not .database.host -}}
-{{- fail "permesi: schemaUpgrade.enabled requires schemaUpgrade.database.host" -}}
+{{- include "permesi.validateDatabaseJob" (dict "root" . "job" .Values.schemaUpgrade "key" "schemaUpgrade"
+    "what" "the schema upgrade" "account" (include "permesi.schemaServiceAccountName" .)
+    "danger" "Permesi itself could change tables") -}}
+{{- $cleanup := .Values.cleanup | default dict -}}
+{{- if and $cleanup.enabled (eq (include "permesi.schemaServiceAccountName" .) (include "permesi.cleanupServiceAccountName" .)) -}}
+{{- fail "permesi: the cleanup must not share the ServiceAccount of the schema upgrade" -}}
 {{- end -}}
-{{- if not (regexMatch "^https?://" (include "permesi.schemaOpenbaoAddress" $)) -}}
-{{- fail "permesi: schemaUpgrade.enabled needs the address of OpenBao: set openbao.agent.address, or an http(s) openbao.url without the Agent" -}}
-{{- end -}}
-{{- if and (hasPrefix "http://" (include "permesi.schemaOpenbaoAddress" $)) (not $.Values.openbao.allowInsecureHttp) -}}
-{{- fail "permesi: schemaUpgrade.enabled needs an https:// address of OpenBao, or openbao.allowInsecureHttp for development" -}}
-{{- end -}}
-{{- if or (empty .image.digest) (empty $agent.image.digest) -}}
-{{- fail "permesi: the schema upgrade requires pinned images: set schemaUpgrade.image.digest and openbao.agent.image.digest" -}}
-{{- end -}}
-{{- $account := include "permesi.schemaServiceAccountName" $ -}}
-{{- if or (ne $account (trim $account)) (eq $account "default") -}}
-{{- fail "permesi: schemaUpgrade.serviceAccount.name must be the exact name of an account of its own, not default" -}}
-{{- end -}}
-{{- if and (ne .database.sslmode "verify-full") (not $.Values.database.allowUnverifiedTls) -}}
-{{- fail "permesi: schemaUpgrade.database.sslmode other than verify-full requires database.allowUnverifiedTls" -}}
-{{- end -}}
-{{- if eq (include "permesi.schemaServiceAccountName" $) (include "permesi.serviceAccountName" $) -}}
-{{- fail "permesi: the schema upgrade needs a ServiceAccount of its own, or Permesi itself could change tables" -}}
-{{- end -}}
-{{- if not ($.Files.Glob "files/db/upgrade_permesi.sql") -}}
+{{- if not (.Files.Glob "files/db/upgrade_permesi.sql") -}}
 {{- fail "permesi: this chart has no SQL files" -}}
-{{- end -}}
-{{- end -}}
 {{- end -}}
 {{- end -}}
 
@@ -121,53 +73,10 @@ app.kubernetes.io/name: {{ printf "%s-upgrade" (include "permesi.name" . | trunc
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
-{{- define "permesi.schemaOpenbaoContainer" -}}
-{{- $agent := .Values.openbao.agent -}}
-image: {{ include "permesi.image" $agent.image | quote }}
-imagePullPolicy: {{ $agent.image.pullPolicy }}
-securityContext:
-  {{- toYaml .Values.securityContext | nindent 2 }}
-env:
-  - name: HOME
-    value: /tmp
-  - name: BAO_ADDR
-    value: {{ include "permesi.schemaOpenbaoAddress" . | quote }}
-  {{- with .Values.openbao.namespace }}
-  - name: BAO_NAMESPACE
-    value: {{ . | quote }}
-  {{- end }}
-  {{- if $agent.ca.existingConfigMap }}
-  - name: BAO_CACERT
-    value: {{ printf "/openbao/ca/%s" $agent.ca.key | quote }}
-  {{- end }}
-  - name: MOUNT
-    value: {{ ternary $agent.auth.mount .Values.openbao.kubernetes.authMount $agent.enabled | quote }}
-  - name: ROLE
-    value: {{ .Values.schemaUpgrade.openbao.role | quote }}
-  - name: CREDENTIALS
-    value: {{ .Values.schemaUpgrade.openbao.credentialsPath | quote }}
-volumeMounts:
-  - name: login
-    mountPath: /login
-  - name: scratch
-    mountPath: /tmp
-  - name: openbao-token
-    mountPath: /var/run/secrets/openbao
-    readOnly: true
-  {{- if $agent.ca.existingConfigMap }}
-  - name: openbao-ca
-    mountPath: /openbao/ca
-    readOnly: true
-  {{- end }}
-resources:
-  {{- toYaml .Values.schemaUpgrade.resources | nindent 2 }}
-{{- end -}}
-
 {{- define "permesi.schemaPodTemplate" -}}
 {{- $sql := include "permesi.schemaSqlName" . -}}
 {{- $upgrade := .Values.schemaUpgrade -}}
-{{- $agent := .Values.openbao.agent -}}
-{{- $native := .Values.openbao.kubernetes -}}
+{{- $context := dict "root" . "job" $upgrade "account" (include "permesi.schemaServiceAccountName" .) -}}
 metadata:
   labels:
     {{- include "permesi.schemaSelectorLabels" . | nindent 4 }}
@@ -180,28 +89,7 @@ metadata:
     {{- toYaml . | nindent 4 }}
     {{- end }}
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $upgrade.timeoutSeconds }}
-  serviceAccountName: {{ include "permesi.schemaServiceAccountName" . }}
-  automountServiceAccountToken: false
-  securityContext:
-    {{- toYaml .Values.podSecurityContext | nindent 4 }}
-  {{- with .Values.imagePullSecrets }}
-  imagePullSecrets:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  {{- with .Values.nodeSelector }}
-  nodeSelector:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  {{- with .Values.tolerations }}
-  tolerations:
-    {{- toYaml . | nindent 4 }}
-  {{- end }}
-  initContainers:
-    - name: login
-      {{- include "permesi.schemaOpenbaoContainer" . | nindent 6 }}
-      command: ["/bin/sh", "-c", {{ include "permesi.schemaLoginScript" . | toJson }}]
+  {{- include "permesi.databaseJobPod" $context | nindent 2 }}
     - name: upgrade
       image: {{ include "permesi.image" $upgrade.image | quote }}
       imagePullPolicy: {{ $upgrade.image.pullPolicy }}
@@ -209,38 +97,18 @@ spec:
       securityContext:
         {{- toYaml .Values.securityContext | nindent 8 }}
       env:
-        - name: PGHOST
-          value: {{ $upgrade.database.host | quote }}
-        - name: PGPORT
-          value: {{ $upgrade.database.port | quote }}
-        - name: PGDATABASE
-          value: {{ $upgrade.database.name | quote }}
-        - name: PGSSLMODE
-          value: {{ $upgrade.database.sslmode | quote }}
-        - name: PGSSLROOTCERT
-          value: {{ ternary "/database-ca/ca.pem" "/login/public-ca.pem" (ne $upgrade.database.ca.existingConfigMap "") | quote }}
-        - name: PGCONNECT_TIMEOUT
-          value: "10"
+        {{- include "permesi.databaseJobEnv" $context | nindent 8 }}
       volumeMounts:
         - name: sql
           mountPath: /sql
           readOnly: true
-        - name: login
-          mountPath: /login
-          readOnly: true
-        - name: scratch
-          mountPath: /tmp
-        {{- if $upgrade.database.ca.existingConfigMap }}
-        - name: database-ca
-          mountPath: /database-ca
-          readOnly: true
-        {{- end }}
+        {{- include "permesi.databaseJobVolumeMounts" $context | nindent 8 }}
       resources:
         {{- toYaml $upgrade.resources | nindent 8 }}
   containers:
     - name: finish
-      {{- include "permesi.schemaOpenbaoContainer" . | nindent 6 }}
-      command: ["/bin/sh", "-c", {{ include "permesi.schemaFinishScript" . | toJson }}]
+      {{- include "permesi.databaseJobOpenbaoContainer" $context | nindent 6 }}
+      command: ["/bin/sh", "-c", {{ include "permesi.databaseJobFinishScript" . | toJson }}]
   volumes:
     - name: sql
       projected:
@@ -249,31 +117,5 @@ spec:
               name: {{ $sql }}
           - configMap:
               name: {{ $sql }}-tables
-    - name: login
-      emptyDir:
-        medium: Memory
-        sizeLimit: 2Mi
-    - name: scratch
-      emptyDir:
-        sizeLimit: 16Mi
-    - name: openbao-token
-      projected:
-        sources:
-          - serviceAccountToken:
-              path: token
-              audience: {{ ternary $agent.auth.audience $native.audience $agent.enabled | quote }}
-              expirationSeconds: 600
-    {{- if $agent.ca.existingConfigMap }}
-    - name: openbao-ca
-      configMap:
-        name: {{ $agent.ca.existingConfigMap }}
-    {{- end }}
-    {{- if $upgrade.database.ca.existingConfigMap }}
-    - name: database-ca
-      configMap:
-        name: {{ $upgrade.database.ca.existingConfigMap }}
-        items:
-          - key: {{ $upgrade.database.ca.key }}
-            path: ca.pem
-    {{- end }}
+    {{- include "permesi.databaseJobVolumes" $context | nindent 4 }}
 {{- end -}}

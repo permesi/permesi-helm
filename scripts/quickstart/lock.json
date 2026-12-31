@@ -1,7 +1,7 @@
 {
   "platform": "linux/amd64",
-  "appRevision": "4f65edd664588fee2fc74e7d1e147a30107863a2",
-  "appArchiveSha256": "ce68974930410bbdc86a9a127c8cffd5f20f59a9179f3ac7349bce6eaea417d8",
+  "appRevision": "baa9f45e7c48c1f5a652b5ab046f6a213e31e355",
+  "appArchiveSha256": "2d7bf0c661b642d5d9fdfdfd740880f15edf2fb78cefc63af0312b9103d98903",
   "images": {
     "postgresql": {
       "repository": "docker.io/library/postgres",
@@ -10,18 +10,18 @@
     },
     "permesi": {
       "repository": "ghcr.io/permesi/permesi",
-      "tag": "0.7.5",
-      "digest": "sha256:7f1334decb82de49f4a0a9097e9421284a4dc5957e587e1013351b6c8819cec0"
+      "tag": "0.7.6",
+      "digest": "sha256:8f7362e3402df03a20bc678b737590faf477ab0396fcd60e589bfdf47e2da3f0"
     },
     "genesis": {
       "repository": "ghcr.io/permesi/genesis",
-      "tag": "0.7.5",
-      "digest": "sha256:956989ae826771b53630651cdf4af0b8c71c9a69a1b3e93dfe643d6951b4bc0d"
+      "tag": "0.7.6",
+      "digest": "sha256:cd137152608659d0999b00cbee1ddfa28f3a5629a54bed2750a63a22b7406cbc"
     },
     "web": {
       "repository": "ghcr.io/permesi/web",
-      "tag": "0.7.5",
-      "digest": "sha256:3b2548e7fb415dbb997cf41db97354fe09bc41bb0fd076acb8a5354239ba3113"
+      "tag": "0.7.6",
+      "digest": "sha256:c477512ab5362e02d5e7b1d6cddb19648467e934eff0923809f00c03db1d0394"
     },
     "openbao": {
       "repository": "docker.io/openbao/openbao",

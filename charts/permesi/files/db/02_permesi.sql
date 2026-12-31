@@ -30,14 +30,14 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, the version after it is 8.
+-- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, the version after it is 9.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 8) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 9) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -90,6 +90,8 @@ CREATE INDEX IF NOT EXISTS idx_users_status ON users (status);
 CREATE INDEX IF NOT EXISTS idx_users_unconfirmed ON users (created_at) WHERE status = 'pending_verification';
 -- Order of the paginated operator listing (GET /v1/users).
 CREATE INDEX IF NOT EXISTS idx_users_created ON users (created_at DESC, id DESC);
+-- Order by last login (POST /v1/users/search). Accounts without a recorded one come last.
+CREATE INDEX IF NOT EXISTS idx_users_last_login ON users (COALESCE(last_login_at, '-infinity') DESC, id DESC);
 
 CREATE OR REPLACE FUNCTION advance_user_authorization_revision() RETURNS TRIGGER
 LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
@@ -368,6 +370,72 @@ ALTER TABLE identity_providers
 ALTER TABLE identity_providers
     ADD CONSTRAINT identity_providers_new_people_check CHECK (new_people IN ('nobody','listed','anyone')),
     ADD CONSTRAINT identity_providers_company_hours_check CHECK (company_hours BETWEEN 1 AND 720);
+-- Servers that operators add themselves. Their identifier starts with oidc_, which no built-in
+-- provider uses, and address is their exact issuer. The other addresses come from the server's
+-- discovery document, as an operator confirmed it at discovered_at.
+ALTER TABLE identity_providers
+    ADD COLUMN IF NOT EXISTS name TEXT,
+    -- Only addresses in these domains may be confirmed by the server.
+    ADD COLUMN IF NOT EXISTS domains TEXT[],
+    ADD COLUMN IF NOT EXISTS authorization_endpoint TEXT,
+    ADD COLUMN IF NOT EXISTS token_endpoint TEXT,
+    ADD COLUMN IF NOT EXISTS jwks_uri TEXT,
+    ADD COLUMN IF NOT EXISTS userinfo_endpoint TEXT,
+    ADD COLUMN IF NOT EXISTS client_auth TEXT,
+    -- It promised to name itself in every answer (RFC 9207).
+    ADD COLUMN IF NOT EXISTS names_issuer BOOLEAN,
+    -- Another client ID would give everybody another identifier there.
+    ADD COLUMN IF NOT EXISTS pairwise BOOLEAN,
+    ADD COLUMN IF NOT EXISTS discovered_at TIMESTAMPTZ,
+    DROP CONSTRAINT IF EXISTS identity_providers_added_check,
+    DROP CONSTRAINT IF EXISTS identity_providers_name_check,
+    DROP CONSTRAINT IF EXISTS identity_providers_domains_check,
+    DROP CONSTRAINT IF EXISTS identity_providers_endpoints_check,
+    DROP CONSTRAINT IF EXISTS identity_providers_client_auth_check;
+ALTER TABLE identity_providers
+    -- All of it or nothing: a built-in provider has none of these columns.
+    ADD CONSTRAINT identity_providers_added_check CHECK (CASE WHEN starts_with(provider,'oidc_')
+        THEN length(provider) >= 7 AND num_nulls(name,address,domains,authorization_endpoint,token_endpoint,
+            jwks_uri,client_auth,names_issuer,pairwise,discovered_at) = 0
+        ELSE num_nonnulls(name,domains,authorization_endpoint,token_endpoint,jwks_uri,userinfo_endpoint,
+            client_auth,names_issuer,pairwise,discovered_at) = 0 END),
+    -- The service allows 40 characters. A database that is not UTF-8 counts and compares bytes, so
+    -- this limit is in bytes and the first pattern has no more than ASCII. The second one has the
+    -- characters that change the direction of the text around them.
+    ADD CONSTRAINT identity_providers_name_check CHECK (octet_length(name) BETWEEN 1 AND 160 AND name = btrim(name)
+        AND name !~ '[\x01-\x1f\x7f]' AND name !~ '[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]'),
+    -- One space between two domains and none in them, or the number would not fit.
+    ADD CONSTRAINT identity_providers_domains_check CHECK (CASE WHEN array_ndims(domains) > 1 THEN FALSE
+        ELSE cardinality(domains) <= 50 AND array_position(domains,NULL) IS NULL AND (cardinality(domains) = 0
+            OR (regexp_count(array_to_string(domains,' '),' ') = cardinality(domains)-1
+                AND array_to_string(domains,' ') ~ '^[a-z0-9-]{1,63}([.][a-z0-9-]{1,63})+( [a-z0-9-]{1,63}([.][a-z0-9-]{1,63})+)*$'))
+        END),
+    ADD CONSTRAINT identity_providers_endpoints_check CHECK (
+        (NOT starts_with(provider,'oidc_') OR address ~ '^https://[!-~]+$')
+        AND authorization_endpoint ~ '^https://[!-~]+$' AND length(authorization_endpoint) <= 1024
+        AND token_endpoint ~ '^https://[!-~]+$' AND length(token_endpoint) <= 1024
+        AND jwks_uri ~ '^https://[!-~]+$' AND length(jwks_uri) <= 1024
+        AND userinfo_endpoint ~ '^https://[!-~]+$' AND length(userinfo_endpoint) <= 1024),
+    ADD CONSTRAINT identity_providers_client_auth_check CHECK (client_auth IN ('basic','post'));
+-- One entry for each issuer. With two, one person could have two accounts from the same server.
+CREATE UNIQUE INDEX IF NOT EXISTS identity_providers_issuer_idx ON identity_providers (address)
+    WHERE starts_with(provider,'oidc_');
+
+-- Only an added server can be removed, and only when it is off and nobody depends on it. People
+-- who are connected or came from there keep it through their foreign keys. Its rules would go with
+-- it unseen, so they have to be removed first.
+CREATE OR REPLACE FUNCTION protect_identity_provider() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NOT starts_with(OLD.provider,'oidc_') OR OLD.enabled
+        OR EXISTS (SELECT 1 FROM entry_rules WHERE provider = OLD.provider) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'This sign-in provider cannot be removed';
+    END IF;
+    RETURN OLD;
+END $$;
+DROP TRIGGER IF EXISTS protect_identity_provider ON identity_providers;
+CREATE TRIGGER protect_identity_provider BEFORE DELETE ON identity_providers
+    FOR EACH ROW EXECUTE FUNCTION protect_identity_provider();
 
 -- Accounts that a first sign-in with a provider created. Everybody without a row here registered
 -- themselves, and nothing below applies to them. What the provider last confirmed decides whether
@@ -429,7 +497,8 @@ CREATE INDEX IF NOT EXISTS entry_rule_audit_log_created_idx ON entry_rule_audit_
 
 -- Whether a rule of this application, or of the whole instance with NULL, lets this person in.
 -- A domain counts only for accounts of a company. Others can have a passkey or password of their
--- own, and would keep what the domain gave them after they left it.
+-- own, and would keep what the domain gave them after they left it. An added server also has to
+-- answer for the domain of the address still: whoever removes a domain ends this at once.
 CREATE OR REPLACE FUNCTION entry_rule_matches(person UUID, application UUID)
 RETURNS BOOLEAN
 LANGUAGE sql STABLE
@@ -441,11 +510,14 @@ AS $$
         WHERE o.user_id = person
             AND ((r.kind = 'address' AND r.value = o.address AND r.subject = o.subject)
                 OR (r.kind = 'domain' AND r.value = o.organization AND o.company))
+            AND (NOT starts_with(o.provider,'oidc_') OR EXISTS (SELECT 1 FROM identity_providers p
+                WHERE p.provider = o.provider AND split_part(o.address,'@',-1) = ANY (p.domains)))
     );
 $$;
 
 -- Whether this person belongs to the instance as a whole: they registered here, or their provider
--- may bring them in. Somebody whom only one application lets in does not.
+-- may bring them in. Somebody whom only one application lets in does not. An added server brings in
+-- only people with an address in one of its domains, which a built-in provider doesn't have.
 CREATE OR REPLACE FUNCTION instance_admits(person UUID)
 RETURNS BOOLEAN
 LANGUAGE sql STABLE
@@ -453,8 +525,10 @@ SET search_path = public, pg_temp
 AS $$
     SELECT NOT EXISTS (
         SELECT 1 FROM user_origins o JOIN identity_providers p ON p.provider = o.provider
-        WHERE o.user_id = person AND p.new_people <> 'anyone'
-            AND NOT (p.new_people = 'listed' AND entry_rule_matches(person, NULL))
+        WHERE o.user_id = person
+            AND ((p.domains IS NOT NULL AND split_part(o.address,'@',-1) <> ALL (p.domains))
+                OR (p.new_people <> 'anyone'
+                    AND NOT (p.new_people = 'listed' AND entry_rule_matches(person, NULL))))
     );
 $$;
 
@@ -499,6 +573,8 @@ AS $$
         WHERE u.id = person AND u.status = 'active' AND a.disabled_at IS NULL AND a.deleted_at IS NULL
             AND NOT EXISTS (SELECT 1 FROM application_users x
                 WHERE x.application_id = a.id AND x.user_id = u.id AND x.status = 'blocked')
+            AND (NOT starts_with(o.provider,'oidc_') OR EXISTS (SELECT 1 FROM identity_providers p
+                WHERE p.provider = o.provider AND split_part(o.address,'@',-1) = ANY (p.domains)))
     );
 $$;
 
@@ -1706,7 +1782,7 @@ ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK 
     'signup','login','reauthenticate','passkey_login','provider_login','webauthn_enrollment','mfa_verification',
     'verify_email','resend_verification','mfa_recovery','authorize','token_exchange','token_revocation',
     'introspection','introspection_proof','userinfo','jwks_refresh','client_credentials_management',
-    'client_credentials_revocation','avatar_upload'
+    'client_credentials_revocation','avatar_upload','provider_check'
 ));
 
 CREATE INDEX IF NOT EXISTS auth_rate_limits_expires_at_idx ON auth_rate_limits (expires_at);
@@ -2096,7 +2172,15 @@ CREATE TABLE IF NOT EXISTS identity_provider_audit_log (
 -- 0.7.0 had a reference here, which emptied the ID when the operator deleted their account.
 ALTER TABLE identity_provider_audit_log DROP CONSTRAINT IF EXISTS identity_provider_audit_log_actor_id_fkey,
     ADD COLUMN IF NOT EXISTS new_people TEXT,
-    ADD COLUMN IF NOT EXISTS company_hours INTEGER;
+    ADD COLUMN IF NOT EXISTS company_hours INTEGER,
+    -- Of added servers only. The hosts are `token=login.example` and so on, and nothing else of the addresses.
+    ADD COLUMN IF NOT EXISTS name TEXT,
+    ADD COLUMN IF NOT EXISTS domains TEXT[],
+    ADD COLUMN IF NOT EXISTS endpoint_hosts TEXT[],
+    ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'change',
+    DROP CONSTRAINT IF EXISTS identity_provider_audit_log_action_check;
+ALTER TABLE identity_provider_audit_log
+    ADD CONSTRAINT identity_provider_audit_log_action_check CHECK (action IN ('add','change','remove'));
 
 -- The account of a person at a provider. Only the provider's permanent identifier counts, never
 -- an email address: an address can belong to somebody else later.
@@ -2768,8 +2852,10 @@ BEGIN
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
             username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans,
-            user_public_keys,application_users,user_identities,provider_exchanges,entry_rules,spent_admissions TO permesi_runtime;
-        GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at,address,new_people,company_hours) ON TABLE identity_providers TO permesi_runtime;
+            user_public_keys,application_users,identity_providers,user_identities,provider_exchanges,entry_rules,spent_admissions TO permesi_runtime;
+        GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at,address,new_people,company_hours,
+            name,domains,authorization_endpoint,token_endpoint,jwks_uri,userinfo_endpoint,client_auth,names_issuer,
+            pairwise,discovered_at) ON TABLE identity_providers TO permesi_runtime;
         -- Whose account it is at the provider never changes; somebody connects it again instead.
         GRANT UPDATE (last_used_at) ON TABLE user_identities TO permesi_runtime;
         GRANT UPDATE (address,organization,confirmed_at) ON TABLE user_origins TO permesi_runtime;
@@ -2816,7 +2902,7 @@ BEGIN
         REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
             session_allowed(UUID),company_deadline(UUID),end_lost_entry() FROM PUBLIC;
-        REVOKE ALL ON FUNCTION limit_company_session(),refuse_company_password(),refuse_company_with_password() FROM PUBLIC;
+        REVOKE ALL ON FUNCTION protect_identity_provider(),limit_company_session(),refuse_company_password(),refuse_company_with_password() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
             session_allowed(UUID),company_deadline(UUID),end_lost_entry() TO permesi_runtime;
@@ -2834,4 +2920,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (8) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (9) ON CONFLICT DO NOTHING;

@@ -166,13 +166,25 @@ jobs:
             automation
             release
 
-      - name: Enable pull request auto-merge
+      - name: Merge the pull request when GitHub allows it
         if: steps.cpr.outputs.pull-request-number != ''
-        uses: peter-evans/enable-pull-request-automerge@v3
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          pull-request-number: ${{ steps.cpr.outputs.pull-request-number }}
-          merge-method: squash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ steps.cpr.outputs.pull-request-number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          # GitHub refuses auto-merge once nothing is pending, and right after its creation a pull
+          # request can change to that state between the question and the answer. Asking again merges it.
+          for _ in {1..6}; do
+            if gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --auto; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "GitHub did not accept the merge of PR #$PR_NUMBER." >&2
+          exit 1
 
       - name: Resolve the merged release commit
         id: merged

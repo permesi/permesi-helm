@@ -1113,6 +1113,104 @@ BEGIN
     END IF;
 END $$;
 
+-- Runtime can append and read request limit events. The table itself enforces the
+-- same bounds as the operator API for each surface.
+DO $$
+DECLARE
+    actor UUID := uuidv4();
+    bad INTEGER;
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname=pg_temp.runtime_role()) AND (
+        NOT has_table_privilege(pg_temp.runtime_role(),'request_limit_events','SELECT')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'request_limit_events','actor_id','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'request_limit_events','public_rate','INSERT')
+        OR NOT has_column_privilege(pg_temp.runtime_role(),'request_limit_events','protocol_rate','INSERT')
+        OR has_column_privilege(pg_temp.runtime_role(),'request_limit_events','id','INSERT')
+        OR has_column_privilege(pg_temp.runtime_role(),'request_limit_events','created_at','INSERT')
+        OR has_any_column_privilege(pg_temp.runtime_role(),'request_limit_events','UPDATE')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','DELETE')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','TRUNCATE')
+        OR has_any_column_privilege(pg_temp.runtime_role(),'request_limit_events','REFERENCES')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','TRIGGER')
+        OR has_table_privilege(pg_temp.runtime_role(),'request_limit_events','MAINTAIN')) THEN
+        RAISE EXCEPTION 'invalid runtime request limit event privileges';
+    END IF;
+
+    INSERT INTO request_limit_events (id, actor_id, public_rate, protocol_rate)
+        OVERRIDING SYSTEM VALUE VALUES (-1, actor, 64, 1024), (-2, actor, NULL, NULL);
+    FOREACH bad IN ARRAY ARRAY[63, 1025]
+    LOOP
+        BEGIN
+            INSERT INTO request_limit_events (id, actor_id, public_rate) OVERRIDING SYSTEM VALUE VALUES (-3, actor, bad);
+            RAISE EXCEPTION 'public request limit accepted an out-of-bounds rate';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+        BEGIN
+            INSERT INTO request_limit_events (id, actor_id, protocol_rate) OVERRIDING SYSTEM VALUE VALUES (-3, actor, bad);
+            RAISE EXCEPTION 'protocol request limit accepted an out-of-bounds rate';
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+    END LOOP;
+END $$;
+
+-- A provider hint is part of the immutable request. Only its choice can change,
+-- and a consumed hint cannot be restored. Silent authorization has no hint.
+DO $$
+DECLARE
+    account UUID;
+    app UUID;
+    client UUID;
+    audience_name TEXT;
+    openid_scope UUID;
+    pending UUID;
+BEGIN
+    INSERT INTO users (email, opaque_registration_record, status)
+        VALUES ('provider-hint-'||uuidv4()::text||'@test.invalid', decode('01','hex'), 'active')
+        RETURNING id INTO account;
+    INSERT INTO applications (name, access, issuer, created_by)
+        VALUES ('Provider hint check', 'everyone', 'https://issuer.test', account)
+        RETURNING id, audience INTO app, audience_name;
+    INSERT INTO oauth_clients (application_id, client_id, name, client_type)
+        VALUES (app, uuidv4(), 'Provider hint check', 'public')
+        RETURNING id INTO client;
+    INSERT INTO oauth_client_redirect_uris (client_id, redirect_uri)
+        VALUES (client, 'https://client.test/callback');
+    SELECT id INTO STRICT openid_scope FROM oauth_scopes WHERE name='openid' AND application_id=app;
+    INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+        code_challenge, nonce, prompt, issuer, audience, browser_hash, expires_at, provider_hint)
+        VALUES (client, app, 'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'],
+            repeat('A',43), 'nonce', 'default', 'https://issuer.test', audience_name,
+            sha256('test browser'), now()+interval '5 minutes', 'google')
+        RETURNING id INTO pending;
+    BEGIN
+        UPDATE oauth_authorization_requests SET provider_hint='github' WHERE id=pending;
+        RAISE EXCEPTION 'provider hint could change';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    UPDATE oauth_authorization_requests
+        SET provider_hint_used=TRUE WHERE id=pending;
+    BEGIN
+        UPDATE oauth_authorization_requests SET provider_hint_used=FALSE WHERE id=pending;
+        RAISE EXCEPTION 'provider hint could be used again';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+        code_challenge, nonce, prompt, issuer, audience, browser_hash, expires_at)
+        VALUES (client, app, 'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'],
+            repeat('A',43), 'nonce', 'none', 'https://issuer.test', audience_name,
+            sha256('test browser'), now()+interval '5 minutes');
+    BEGIN
+        INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+            code_challenge, nonce, prompt, issuer, audience, browser_hash, expires_at, provider_hint)
+            VALUES (client, app, 'https://client.test/callback', ARRAY[openid_scope], ARRAY['openid'],
+                repeat('A',43), 'nonce', 'none', 'https://issuer.test', audience_name,
+                sha256('test browser'), now()+interval '5 minutes', 'google');
+        RAISE EXCEPTION 'silent authorization could store a provider hint';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+END $$;
+
 ROLLBACK TO SAVEPOINT verification;
 \if :{?verify_inside}
 \else

@@ -30,14 +30,14 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, 0.7.3 is 6, the version after it is 7.
+-- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, the version after it is 8.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 7) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 8) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -845,6 +845,21 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_requests (
     FOREIGN KEY (application_id, audience) REFERENCES applications(id, audience) ON DELETE CASCADE,
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
 );
+-- An optional provider hint is separate from the consent binding. Older requests
+-- have no hint. A used hint may retain the replaced session's hash to require sign-in.
+ALTER TABLE oauth_authorization_requests
+    ADD COLUMN IF NOT EXISTS provider_hint TEXT
+        CHECK (provider_hint IS NULL OR (provider_hint ~ '^[a-z][a-z0-9_]{1,31}$' AND prompt <> 'none')),
+    ADD COLUMN IF NOT EXISTS provider_hint_used BOOLEAN NOT NULL DEFAULT FALSE
+        CHECK (NOT provider_hint_used OR provider_hint IS NOT NULL),
+    ADD COLUMN IF NOT EXISTS provider_choice_csrf_hash BYTEA
+        CHECK (provider_choice_csrf_hash IS NULL OR (octet_length(provider_choice_csrf_hash) = 32
+            AND provider_hint IS NOT NULL AND NOT provider_hint_used)),
+    ADD COLUMN IF NOT EXISTS provider_choice_session_hash BYTEA
+        CHECK (provider_choice_session_hash IS NULL OR (octet_length(provider_choice_session_hash) = 32
+            AND provider_hint IS NOT NULL
+            AND (provider_hint_used OR provider_choice_csrf_hash IS NOT NULL)));
+
 CREATE INDEX IF NOT EXISTS oauth_authorization_requests_expiry_idx ON oauth_authorization_requests(expires_at);
 CREATE INDEX IF NOT EXISTS oauth_authorization_requests_user_idx
     ON oauth_authorization_requests(user_id) WHERE user_id IS NOT NULL;
@@ -889,9 +904,14 @@ CREATE INDEX IF NOT EXISTS oauth_authorization_codes_redirect_idx
 CREATE OR REPLACE FUNCTION protect_oauth_authorization_request()
 RETURNS TRIGGER AS $$
 BEGIN
-    IF (to_jsonb(NEW) - ARRAY['csrf_hash','user_id','session_hash','completed_at'])
-        IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['csrf_hash','user_id','session_hash','completed_at'])
+    IF (to_jsonb(NEW) - ARRAY['csrf_hash','user_id','session_hash','completed_at',
+            'provider_hint_used','provider_choice_csrf_hash','provider_choice_session_hash'])
+        IS DISTINCT FROM (to_jsonb(OLD) - ARRAY['csrf_hash','user_id','session_hash','completed_at',
+            'provider_hint_used','provider_choice_csrf_hash','provider_choice_session_hash'])
         OR (OLD.user_id IS NOT NULL AND (NEW.user_id, NEW.session_hash) IS DISTINCT FROM (OLD.user_id, OLD.session_hash))
+        OR (OLD.provider_hint_used AND
+            (NEW.provider_hint_used, NEW.provider_choice_session_hash)
+                IS DISTINCT FROM (OLD.provider_hint_used, OLD.provider_choice_session_hash))
         OR (OLD.completed_at IS NOT NULL AND NEW IS DISTINCT FROM OLD) THEN
         RAISE EXCEPTION 'Authorization request binding is immutable' USING ERRCODE = '23514';
     END IF;
@@ -1375,7 +1395,8 @@ CREATE INDEX IF NOT EXISTS webauthn_exchanges_user_idx ON webauthn_exchanges (us
 DROP INDEX IF EXISTS webauthn_exchanges_capacity_idx;
 
 -- Admission tokens that were used for a mail, until they expire. Each pays for one: the primary key
--- lets only one request have it. It holds no token, address or account.
+-- lets only one request have it. Solved puzzles of the human check are kept here in the same way.
+-- It holds no token, address or account.
 CREATE TABLE IF NOT EXISTS spent_admissions (
     id UUID PRIMARY KEY,
     expires_at TIMESTAMPTZ NOT NULL
@@ -2356,6 +2377,16 @@ CREATE TABLE IF NOT EXISTS human_check_events (
     created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 
+-- Append-only request limit changes. The newest event applies; NULL uses deployment settings.
+-- The actor is retained in the audit record even if the account is later deleted.
+CREATE TABLE IF NOT EXISTS request_limit_events (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    actor_id UUID NOT NULL,
+    public_rate INTEGER CONSTRAINT request_limit_public_bounds CHECK (public_rate BETWEEN 64 AND 1024),
+    protocol_rate INTEGER CONSTRAINT request_limit_protocol_bounds CHECK (protocol_rate BETWEEN 64 AND 1024),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
+);
+
 -- Append-only history of operator decisions about single images. The newest relevant event
 -- is the current state. `target_id` has no foreign key: the history outlives the account
 -- and never prevents its deletion, and a removal needs no lock on other accounts.
@@ -2720,6 +2751,7 @@ BEGIN
             user_public_profiles,username_reservations,user_avatars,
             avatar_storage_deletions
             TO permesi_runtime;
+        GRANT INSERT (actor_id,public_rate,protocol_rate) ON request_limit_events TO permesi_runtime;
         GRANT INSERT ON TABLE platform_operators,platform_operator_enable_requests,
             platform_operator_audit_log,role_audit_log,user_lifecycle_audit_log,user_deletion_audit_log,user_profile_audit_log,application_audit_log,oauth_grant_scopes,
             applications,application_users,oauth_clients,oauth_grants,
@@ -2802,4 +2834,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (7) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (8) ON CONFLICT DO NOTHING;

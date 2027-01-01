@@ -256,10 +256,13 @@ class Stack:
                   "-c", "ALTER SYSTEM SET ssl = on", "-c", "SELECT pg_reload_conf()")
 
     def previous_sql(self):
-        """Read the SQL of the release before the last schema change, which the application's own test names."""
+        """Read the SQL of the last release with an older schema, from the list of the application's own upgrade tests."""
         git = ["git", "-C", self.args.app_source]
-        test = run([*git, "show", f"{self.args.app_revision}:services/permesi/tests/integration_server/upgrade.rs"])
-        release = re.search(r'const PREVIOUS_RELEASE: &str = "([0-9.]+)"', test)[1]
+        def show(path):
+            return run([*git, "show", f"{self.args.app_revision}:{path}"])
+        target = int(re.search(r"permesi_target\D+(\d+)", show("db/sql/preflight.sql"))[1])
+        releases = re.findall(r"^([0-9.]+) (\d+)$", show("services/permesi/tests/integration_server/upgrade/releases.txt"), re.M)
+        release = [name for name, revision in releases if int(revision) < target][-1]
         run([*git, "fetch", "--quiet", "--depth", "1", "--", APPLICATION, f"refs/tags/{release}"])
         commit = run([*git, "rev-parse", "FETCH_HEAD^{commit}"])
         names = run([*git, "ls-tree", "--name-only", commit, "db/sql/"]).split()

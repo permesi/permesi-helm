@@ -16,24 +16,24 @@ permesi:
   enabled: true
   image:
     repository: ghcr.io/permesi/permesi
-    tag: 0.7.6  # managed-by-release-bot
-    digest: "sha256:8f7362e3402df03a20bc678b737590faf477ab0396fcd60e589bfdf47e2da3f0"  # managed-by-release-bot
+    tag: 0.7.7  # managed-by-release-bot
+    digest: "sha256:3c5f3e1b8809754448a1f267113144ca75bcc04f6dc7f6229a19826070e06202"  # managed-by-release-bot
     pullPolicy: IfNotPresent
 
 genesis:
   enabled: true
   image:
     repository: ghcr.io/permesi/genesis
-    tag: 0.7.6  # managed-by-release-bot
-    digest: "sha256:cd137152608659d0999b00cbee1ddfa28f3a5629a54bed2750a63a22b7406cbc"  # managed-by-release-bot
+    tag: 0.7.7  # managed-by-release-bot
+    digest: "sha256:7b4dcb9b3c85506a7cd7a1a48486dec29223c10ff077de5b89b16218d2b63ed0"  # managed-by-release-bot
     pullPolicy: IfNotPresent
 
 web:
   enabled: true
   image:
     repository: ghcr.io/permesi/web
-    tag: 0.7.6  # managed-by-release-bot
-    digest: "sha256:c477512ab5362e02d5e7b1d6cddb19648467e934eff0923809f00c03db1d0394"  # managed-by-release-bot
+    tag: 0.7.7  # managed-by-release-bot
+    digest: "sha256:492deb1138842b77d871bc71229ba54ed988abaa293b02bfa150424865f6f1d7"  # managed-by-release-bot
     pullPolicy: IfNotPresent
 
 # Optional disposable development infrastructure. Use examples/quickstart.yaml:

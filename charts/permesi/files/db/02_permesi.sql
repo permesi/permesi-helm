@@ -30,14 +30,14 @@ END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
 -- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, the version after it is 9.
+-- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, the version after it is 10.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 9) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 10) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -916,7 +916,7 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_requests (
     completed_at TIMESTAMPTZ CHECK (completed_at >= created_at),
     CHECK ((user_id IS NULL) = (session_hash IS NULL)),
     CHECK (csrf_hash IS NULL OR user_id IS NOT NULL),
-    CHECK (('openid' = ANY(scope_names)) = (nonce IS NOT NULL)),
+    CONSTRAINT oauth_authorization_requests_check5 CHECK (nonce IS NULL OR 'openid' = ANY(scope_names)),
     FOREIGN KEY (client_id, application_id) REFERENCES oauth_clients(id, application_id) ON DELETE CASCADE,
     FOREIGN KEY (application_id, audience) REFERENCES applications(id, audience) ON DELETE CASCADE,
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
@@ -966,11 +966,38 @@ CREATE TABLE IF NOT EXISTS oauth_authorization_codes (
     consumed_at TIMESTAMPTZ CHECK (consumed_at >= created_at AND consumed_at < expires_at),
     -- The account's credentials at issuance, written by the trigger below.
     authorization_revision UUID NOT NULL,
-    CHECK (('openid' = ANY(scope_names)) = (nonce IS NOT NULL)),
+    CONSTRAINT oauth_authorization_codes_check3 CHECK (nonce IS NULL OR 'openid' = ANY(scope_names)),
     FOREIGN KEY (grant_id, client_id, application_id, user_id, audience)
         REFERENCES oauth_grants(id, client_id, application_id, user_id, audience) ON DELETE CASCADE,
     FOREIGN KEY (client_id, redirect_uri) REFERENCES oauth_client_redirect_uris(client_id, redirect_uri) ON DELETE CASCADE
 );
+-- Up to 0.7.6 every request for openid needed a nonce.
+ALTER TABLE oauth_authorization_requests
+    DROP CONSTRAINT IF EXISTS oauth_authorization_requests_check5,
+    ADD CONSTRAINT oauth_authorization_requests_check5 CHECK (nonce IS NULL OR 'openid' = ANY(scope_names));
+ALTER TABLE oauth_authorization_codes
+    DROP CONSTRAINT IF EXISTS oauth_authorization_codes_check3,
+    ADD CONSTRAINT oauth_authorization_codes_check3 CHECK (nonce IS NULL OR 'openid' = ANY(scope_names));
+
+-- Only a client with a secret may ask for openid without a nonce. The registration decides which
+-- kind a client is, and anything unknown counts as public. Neither row can change its nonce, scopes
+-- or client later.
+CREATE OR REPLACE FUNCTION require_oauth_nonce() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NEW.nonce IS NULL AND 'openid' = ANY(NEW.scope_names)
+        AND NOT EXISTS (SELECT 1 FROM oauth_clients WHERE id = NEW.client_id AND client_type = 'confidential') THEN
+        RAISE EXCEPTION 'A public client needs a nonce' USING ERRCODE = '23514';
+    END IF;
+    RETURN NEW;
+END $$;
+REVOKE ALL ON FUNCTION require_oauth_nonce() FROM PUBLIC;
+DROP TRIGGER IF EXISTS require_oauth_nonce ON oauth_authorization_requests;
+CREATE TRIGGER require_oauth_nonce BEFORE INSERT ON oauth_authorization_requests
+    FOR EACH ROW EXECUTE FUNCTION require_oauth_nonce();
+DROP TRIGGER IF EXISTS require_oauth_nonce ON oauth_authorization_codes;
+CREATE TRIGGER require_oauth_nonce BEFORE INSERT ON oauth_authorization_codes
+    FOR EACH ROW EXECUTE FUNCTION require_oauth_nonce();
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_expiry_idx ON oauth_authorization_codes(expires_at);
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_grant_idx ON oauth_authorization_codes(grant_id);
 CREATE INDEX IF NOT EXISTS oauth_authorization_codes_redirect_idx
@@ -1189,7 +1216,8 @@ BEGIN
             IS NOT DISTINCT FROM (NEW.grant_id,NEW.client_id,NEW.application_id,NEW.user_id,NEW.issuer,NEW.audience)
             AND c.scope_names=NEW.scope_names
             AND c.authorization_revision=NEW.authorization_revision
-            AND (c.nonce IS NOT NULL)=(NEW.id_token_hash IS NOT NULL) FOR SHARE;
+            -- openid decides whether there is an ID token. A nonce may be missing.
+            AND ('openid'=ANY(c.scope_names))=(NEW.id_token_hash IS NOT NULL) FOR SHARE;
     ELSE
         PERFORM 1 FROM oauth_refresh_tokens t JOIN oauth_refresh_families f ON f.id=t.family_id
             WHERE t.token_hash=NEW.refresh_hash AND t.consumed_at IS NOT NULL AND f.revoked_at IS NULL
@@ -2722,18 +2750,32 @@ $$;
 -- Ends what people still hold whom nothing lets in any more, and shortens the sessions of company
 -- accounts to the current limit. It runs after every change of the rules and with each cleanup.
 -- Nothing depends on it for safety: every session, sign-in and application asks the rules again.
-CREATE OR REPLACE FUNCTION end_lost_entry(OUT people BIGINT)
+--
+-- It looks at the next accounts after the ID in start, as many as portion says, or at all of them if
+-- that is NULL. The service commits after each portion and goes on after last, which is NULL once no
+-- account is left. It locks accounts first and by ID, so several of these wait for each other but
+-- never in a circle.
+CREATE OR REPLACE FUNCTION end_lost_entry(start UUID, portion BIGINT, OUT last UUID, OUT people BIGINT)
 LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 DECLARE
+    accounts UUID[];
     candidates UUID[];
     lost UUID[];
 BEGIN
+    people := 0;
+    SELECT array_agg(user_id ORDER BY user_id) INTO accounts FROM (
+        SELECT user_id FROM user_origins WHERE user_id > start ORDER BY user_id LIMIT portion) AS next;
+    IF accounts IS NULL THEN
+        RETURN;
+    END IF;
+    last := accounts[cardinality(accounts)];
     SELECT array_agg(id) INTO candidates FROM (
         SELECT u.id FROM users u WHERE u.id IN (
             SELECT o.user_id FROM user_origins o
-            WHERE EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id
+            WHERE o.user_id = ANY (accounts) AND (
+                EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id
                     AND s.expires_at > company_deadline(o.user_id))
                 OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = o.user_id
                     AND s.expires_at > company_deadline(o.user_id))
@@ -2742,19 +2784,22 @@ BEGIN
                 OR ((EXISTS (SELECT 1 FROM user_sessions s WHERE s.user_id = o.user_id)
                     OR EXISTS (SELECT 1 FROM user_mfa_bootstrap_sessions s WHERE s.user_id = o.user_id)
                     OR EXISTS (SELECT 1 FROM user_mfa_challenge_sessions s WHERE s.user_id = o.user_id))
-                    AND NOT entry_allowed(o.user_id)))
+                    AND NOT entry_allowed(o.user_id))))
         ORDER BY u.id FOR NO KEY UPDATE) held;
-    -- What applications may still do for people who lost only that application.
+    -- What applications may still do for people who lost only that application. The rules are asked for
+    -- every row that the other conditions leave, so these have to limit the table itself to the accounts:
+    -- a condition on a joined table may be applied only afterwards.
     UPDATE oauth_refresh_families SET revoked_at = clock_timestamp(), revocation_reason = 'authority'
-    WHERE id IN (SELECT f.id FROM oauth_refresh_families f JOIN user_origins o USING (user_id)
-        WHERE f.revoked_at IS NULL AND NOT application_permits(f.application_id, f.user_id)
-        ORDER BY f.id FOR UPDATE OF f);
+    WHERE id IN (SELECT f.id FROM oauth_refresh_families f
+        WHERE f.user_id = ANY (accounts) AND f.revoked_at IS NULL
+            AND NOT application_permits(f.application_id, f.user_id)
+        ORDER BY f.id FOR UPDATE);
     UPDATE oauth_grants SET revoked_at = clock_timestamp()
-    WHERE id IN (SELECT g.id FROM oauth_grants g JOIN user_origins o USING (user_id)
-        WHERE g.revoked_at IS NULL AND NOT application_permits(g.application_id, g.user_id)
-        ORDER BY g.id FOR UPDATE OF g);
+    WHERE id IN (SELECT g.id FROM oauth_grants g
+        WHERE g.user_id = ANY (accounts) AND g.revoked_at IS NULL
+            AND NOT application_permits(g.application_id, g.user_id)
+        ORDER BY g.id FOR UPDATE);
     IF candidates IS NULL THEN
-        people := 0;
         RETURN;
     END IF;
     -- Somebody may have been let in again while the rows were being locked.
@@ -2778,6 +2823,14 @@ BEGIN
     DELETE FROM user_mfa_challenge_sessions WHERE user_id = ANY (lost)
         OR (user_id = ANY (candidates) AND expires_at > company_deadline(user_id));
 END;
+$$;
+
+-- All accounts in one transaction, for the cleanup.
+CREATE OR REPLACE FUNCTION end_lost_entry(OUT people BIGINT)
+LANGUAGE sql
+SET search_path = public, pg_temp
+AS $$
+    SELECT people FROM end_lost_entry('00000000-0000-0000-0000-000000000000', NULL);
 $$;
 
 -- Runtime privilege policy. Reapplication removes every other table and column grant.
@@ -2901,11 +2954,11 @@ BEGIN
         GRANT EXECUTE ON FUNCTION cleanup_expired_tokens() TO permesi_runtime;
         REVOKE ALL ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
-            session_allowed(UUID),company_deadline(UUID),end_lost_entry() FROM PUBLIC;
+            session_allowed(UUID),company_deadline(UUID),end_lost_entry(),end_lost_entry(UUID,BIGINT) FROM PUBLIC;
         REVOKE ALL ON FUNCTION protect_identity_provider(),limit_company_session(),refuse_company_password(),refuse_company_with_password() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
-            session_allowed(UUID),company_deadline(UUID),end_lost_entry() TO permesi_runtime;
+            session_allowed(UUID),company_deadline(UUID),end_lost_entry(),end_lost_entry(UUID,BIGINT) TO permesi_runtime;
         REVOKE ALL ON FUNCTION oauth_access_token_live(UUID) FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION oauth_access_token_live(UUID) TO permesi_runtime;
         GRANT EXECUTE ON FUNCTION oauth_scope_ids_valid(UUID[]),oauth_scope_names_valid(TEXT[]) TO permesi_runtime;
@@ -2920,4 +2973,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (9) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (10) ON CONFLICT DO NOTHING;

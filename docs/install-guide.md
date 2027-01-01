@@ -1086,6 +1086,8 @@ reruns leave those credentials unchanged. Neither path resets a schema owner
 password or reapplies a bootstrap password to an existing manager config.
 Legacy owner-as-manager installs require a reviewed manager-separated restore/
 migration; the disposable helper instead accepts only explicit reset or restore.
+From Permesi 0.7.8 on, the helper stops at a retained database of another release and names the
+upgrade script; it never upgrades one.
 No automatic owner-password reset is supported. Rotation scheduling is
 operator-owned; no external scheduler is assumed available.
 
@@ -1786,6 +1788,8 @@ one transaction and ends its database login. New pods refuse to start until then
 times; that is expected. Nobody can sign in meanwhile, usually for one to three minutes.
 
 The Job covers the database of Permesi only. If the release notes ask for Genesis SQL, run that yourself.
+If you skip releases, first read [what your version needs](https://github.com/permesi/permesi/blob/main/docs/upgrade-by-version.md)
+besides the SQL.
 
 The Job needs an OpenBao that the OpenTofu module of Permesi manages. With the separate
 `openbao_permesi_manager` of [section 3.5](#35-database-secrets-engine) OpenBao never rotates the password of `openbao_permesi`:
@@ -1856,7 +1860,8 @@ the upgrade was done. The Job tries again up to three times, and the log says wh
 | `permission denied` or `Code: 403` in the container `login` | Apply the module with the right namespace and ServiceAccount |
 | `Code: 500` in the container `login` | Run `separate_owner.sql` first |
 | `canceling statement due to lock timeout` | Something else uses the tables, such as a backup. It tries again |
-| `Schema revision … cannot be upgraded to …` | Upgrade through the releases in between |
+| `Schema revision … cannot be upgraded to …` (Permesi 0.7.7 and older) | Upgrade through the releases in between. From Permesi 0.7.8 on, you can come from any release since 0.7.0 |
+| `Tables that belong to revision … are missing` | Something was deleted by hand. Restore the backup, or put back what is named |
 | `The schema has revision …, which needs a newer chart` | Install the chart that belongs to this revision |
 
 After the last attempt, fix the cause, delete the Job and run the same `helm upgrade` again. Flux and

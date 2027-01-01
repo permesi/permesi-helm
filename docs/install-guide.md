@@ -378,6 +378,8 @@ There are **no application migrations**: apply schemas before the pods start.
 Application CI runs against official **PostgreSQL 19**. Both databases need a daily
 cleanup. Use `pg_cron` for it, which stock PostgreSQL does not include, or the
 [CronJobs of the charts](#cleanup-without-pg_cron).
+The charts do not install `pg_cron`, and their CronJobs are off by default, so **nothing cleans up until you set
+up one of the two**. The official images of CloudNativePG do not contain `pg_cron`: use the CronJobs there.
 
 ### Ownership model
 

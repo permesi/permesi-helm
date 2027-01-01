@@ -9,7 +9,7 @@ test:
 # Run the live Agent login tests on a disposable Kind cluster (try --help)
 [positional-arguments]
 test-k8s *args:
-    @mise x kind@0.33.0 kubectl@1.37.3 helm@3.16.4 openbao@2.7.4 opentofu@1.13.10 uv@latest -- uv run --no-project --python 3.12 scripts/ci/test-k8s.py "$@"
+    @mise x kind@0.33.0 kubectl@1.37.3 helm@3.16.4 openbao@2.7.4 opentofu@1.13.10 uv@latest -- uv run --no-project --python 3.12 --with-requirements scripts/ci/requirements.txt scripts/ci/test-k8s.py "$@"
 
 # Bump the patch version, test it and commit it
 bump: (_bump "patch")

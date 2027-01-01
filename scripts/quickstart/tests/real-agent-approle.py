@@ -41,11 +41,15 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / "scripts/ci"))
+from release_fixture import write_upgrade_sql
+
 SERVICES = ("permesi", "genesis")
 HOSTS = {"permesi": "auth.permesi.localhost", "genesis": "genesis.permesi.localhost"}
 APPLICATION = "https://github.com/permesi/permesi.git"
@@ -177,6 +181,12 @@ class Stack:
         self.owners = {service: secrets.token_hex(16) for service in SERVICES}
         files = {path.name: path.read_text() for path in (source / "db/sql").glob("*.sql")}
         if self.args.scenario == "upgrade":
+            if self.args.images:
+                # An application before its release: the chart gets its SQL the way the release does it.
+                charts = self.work / "application/charts"
+                shutil.copytree(self.args.charts_dir, charts, ignore=shutil.ignore_patterns("Chart.lock", "*.tgz"))
+                write_upgrade_sql(charts.parent, {name: content.encode() for name, content in files.items()})
+                self.args.charts_dir = charts
             files = self.previous_sql()
         init = (source / "openbao/contrib/opentofu/tests/live_postgres_init.sh").read_text()
         images = {name: f"{image['repository']}@{image['digest']}" for name, image in json.loads(

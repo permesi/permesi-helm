@@ -240,7 +240,7 @@ openbao:
         memory: 128Mi
     startupProbe:
       periodSeconds: 5
-      timeoutSeconds: 5
+      timeoutSeconds: 15
       failureThreshold: 120
 
 service:

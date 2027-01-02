@@ -101,7 +101,7 @@ tests:
           pattern: 'bao token lookup -address="unix:///var/run/secrets/openbao/agent.sock"'
       - matchRegex:
           path: spec.template.spec.initContainers[0].startupProbe.exec.command[2]
-          pattern: 'test -s "/var/run/permesi/tls/bundle.pem"'
+          pattern: '^test -S "/var/run/secrets/openbao/agent.sock" && test -s "/var/run/permesi/tls/bundle.pem" && bao token lookup '
 
   - it: omits the inbound PKI template in socket mode
     set:

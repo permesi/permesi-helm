@@ -100,6 +100,8 @@ template_config {
 {{- printf "%s\n%s%s" $hcl $tls $approle | sha256sum -}}
 {{- end -}}
 
+{{/* The files are checked first: starting bao costs much of the small processor
+     limit that the Agent needs for its own start. Only the lookup proves the login. */}}
 {{- define "genesis.agentProbeCommand" -}}
-bao token lookup{{ with .Values.openbao.namespace }} -namespace={{ . }}{{ end }} -address="unix://{{ include "genesis.agentSocketPath" . }}" >/dev/null 2>&1{{ if not (default "" .Values.config.socketPath) }} && test -s {{ .Values.tls.pemBundlePath | quote }}{{ end }}
+test -S "{{ include "genesis.agentSocketPath" . }}"{{ if not (default "" .Values.config.socketPath) }} && test -s {{ .Values.tls.pemBundlePath | quote }}{{ end }} && bao token lookup{{ with .Values.openbao.namespace }} -namespace={{ . }}{{ end }} -address="unix://{{ include "genesis.agentSocketPath" . }}" >/dev/null 2>&1
 {{- end -}}

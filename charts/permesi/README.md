@@ -142,7 +142,7 @@ destinations.
 | `openbao.agent.pki.{mount,role,commonName,dnsNames,ttl}` | `pki-int`, required role, required CN/SAN, `[]`, `24h` | service-specific PKI role |
 | `openbao.agent.pki.renewalThreshold` | `0.8` | strict `0 < x < 1`; sets `lease_renewal_threshold`, which has no effect on the TLS certificate |
 | `openbao.agent.resources` | requests `{cpu: 20m, memory: 64Mi}`, limits `{cpu: 100m, memory: 128Mi}` | account for them in pod sizing |
-| `openbao.agent.startupProbe.{periodSeconds,timeoutSeconds,failureThreshold}` | `5` / `5` / `120` | bounded startup budget |
+| `openbao.agent.startupProbe.{periodSeconds,timeoutSeconds,failureThreshold}` | `5` / `15` / `120` | bounded startup budget |
 
 When enabled, the chart requires a Unix-socket `openbao.url`, an Agent
 `address`/`auth.role`, nonroot `runAsUser`/`runAsGroup` + `fsGroup`, and

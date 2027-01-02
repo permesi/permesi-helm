@@ -1,9 +1,16 @@
 -- Permesi schema verification (transactional smoke test).
 -- Rolls back all changes so it is safe to run against dev DBs. With the psql variable
--- `verify_inside` it runs inside the caller's transaction and leaves that open.
+-- `verify_inside` it runs inside the transaction of upgrade_permesi_body.sql and leaves that open. Then
+-- it tries the cleanup on empty copies of the tables, because the real one would go through all data.
 
 BEGIN;
 SAVEPOINT verification;
+-- In an upgrade, the numbers that the checks below use come back with the savepoint.
+DO $$ BEGIN
+    IF current_setting('permesi_verify.inside', true) = 'on' THEN
+        PERFORM pg_temp.keep_sequences(false);
+    END IF;
+END $$;
 -- Some checks compare the text of definitions.
 SET LOCAL quote_all_identifiers = off;
 
@@ -670,7 +677,14 @@ BEGIN
     IF application_access_allowed(open_app,worker) OR NOT application_permits(open_app,worker) THEN
         RAISE EXCEPTION 'applications must wait for the company to confirm somebody again';
     END IF;
-    PERFORM end_lost_entry();
+    -- Only this account in an upgrade, which runs this check beside the real ones. Elsewhere all of
+    -- them, as the cleanup does it.
+    IF current_setting('permesi_verify.inside', true) = 'on' THEN
+        PERFORM end_lost_entry(COALESCE((SELECT user_id FROM user_origins WHERE user_id < worker
+            ORDER BY user_id DESC LIMIT 1), '00000000-0000-0000-0000-000000000000'), 1);
+    ELSE
+        PERFORM end_lost_entry();
+    END IF;
     IF EXISTS (SELECT 1 FROM user_sessions WHERE user_id=worker) THEN
         RAISE EXCEPTION 'the session of an unconfirmed company account must end';
     END IF;
@@ -775,6 +789,9 @@ DECLARE
     client uuid;
     before_change timestamptz;
     app_name text := 'app-' || substr(replace(uuidv4()::text, '-', ''), 1, 12);
+    started timestamptz;
+    place text;
+    kept timestamptz[];
 BEGIN
     -- Users: lowercase enforcement + basic insert.
     INSERT INTO users (id, email, opaque_registration_record, status)
@@ -1095,7 +1112,73 @@ BEGIN
         END;
     END;
 
-    -- Cleanup function should delete expired rows and retain active rows.
+    -- Cleanup function should delete expired rows and retain active rows. During an upgrade the same
+    -- function works on empty copies of the tables it names, and so does the one that it calls for
+    -- mail. They have the columns, defaults and checks of the real ones, but neither their triggers
+    -- nor their references, and no rows of users. Both functions can't see the real tables, so they
+    -- fail here when they name one that is not copied.
+    IF current_setting('permesi_verify.inside', true) = 'on' THEN
+        DECLARE
+            outbox TEXT := pg_get_functiondef('public.maintain_email_outbox()'::regprocedure);
+            source TEXT := pg_get_functiondef('public.cleanup_expired_tokens()'::regprocedure);
+            replaced TEXT;
+            change TEXT[];
+            own TEXT;
+        BEGIN
+            -- Every table that the function names, and the one of maintain_email_outbox.
+            FOREACH own IN ARRAY ARRAY[
+                'admin_attempts', 'application_audit_log', 'application_machine_secrets',
+                'application_machine_tokens', 'application_machine_use', 'auth_rate_limits',
+                'avatar_moderation_events', 'email_outbox', 'email_verification_tokens', 'entry_rule_audit_log',
+                'identity_provider_audit_log', 'network_bans', 'network_blocks', 'network_limit_events',
+                'network_limit_requests', 'network_limits', 'oauth_authorization_codes',
+                'oauth_authorization_requests', 'oauth_client_secrets', 'oauth_refresh_families',
+                'oauth_token_issuances', 'opaque_exchanges', 'password_reset_tokens',
+                'platform_operators', 'provider_exchanges', 'public_key_audit_log', 'role_audit_log',
+                'spent_admissions', 'user_deletion_audit_log', 'user_lifecycle_audit_log',
+                'user_mfa_bootstrap_sessions', 'user_mfa_challenge_sessions', 'user_profile_audit_log',
+                'user_sessions', 'username_reservations', 'username_withdrawal_events', 'users',
+                'webauthn_exchanges'] LOOP
+                EXECUTE format('CREATE TEMPORARY TABLE %1$I (LIKE public.%1$I INCLUDING DEFAULTS INCLUDING CONSTRAINTS
+                    INCLUDING GENERATED INCLUDING IDENTITY)', own);
+            END LOOP;
+            -- What ends lost entries was checked above, for one account. Here the call for everybody has to
+            -- ask for all accounts at once and to return the answer, which a stand-in gives.
+            CREATE FUNCTION pg_temp.end_lost_entry(start UUID, portion BIGINT, OUT last UUID, OUT people BIGINT)
+            LANGUAGE sql AS $stand_in$
+                SELECT start, CASE WHEN start = '00000000-0000-0000-0000-000000000000' AND portion IS NULL THEN 7 END
+            $stand_in$;
+            EXECUTE replace(replace(pg_get_functiondef('public.end_lost_entry()'::regprocedure),
+                'FUNCTION public.end_lost_entry(', 'FUNCTION pg_temp.end_lost_entry('),
+                'FROM end_lost_entry(', 'FROM pg_temp.end_lost_entry(');
+            IF pg_temp.end_lost_entry() IS DISTINCT FROM 7 THEN
+                RAISE EXCEPTION 'end_lost_entry() must end the lost entries of all accounts';
+            END IF;
+            FOREACH change SLICE 1 IN ARRAY ARRAY[
+                ['FUNCTION public.cleanup_expired_tokens(', 'FUNCTION pg_temp.cleanup_expired_tokens('],
+                ['SET search_path TO ''public'', ''pg_temp''', 'SET search_path TO ''pg_temp'''],
+                ['PERFORM maintain_email_outbox();', 'PERFORM pg_temp.maintain_email_outbox();'],
+                ['PERFORM end_lost_entry();', 'PERFORM pg_temp.end_lost_entry();']] LOOP
+                replaced := replace(source, change[1], change[2]);
+                IF replaced = source THEN
+                    RAISE EXCEPTION 'cleanup_expired_tokens cannot be tried on copies: no %', change[1];
+                END IF;
+                source := replaced;
+            END LOOP;
+            EXECUTE source;
+            FOREACH change SLICE 1 IN ARRAY ARRAY[
+                ['FUNCTION public.maintain_email_outbox(', 'FUNCTION pg_temp.maintain_email_outbox('],
+                ['SET search_path TO ''public'', ''pg_temp''', 'SET search_path TO ''pg_temp''']] LOOP
+                replaced := replace(outbox, change[1], change[2]);
+                IF replaced = outbox THEN
+                    RAISE EXCEPTION 'maintain_email_outbox cannot be tried on copies: no %', change[1];
+                END IF;
+                outbox := replaced;
+            END LOOP;
+            EXECUTE outbox;
+            PERFORM set_config('search_path', 'pg_temp, public', true);
+        END;
+    END IF;
     INSERT INTO user_sessions (id, user_id, session_hash, created_at, expires_at)
     VALUES (
         uuidv4(),
@@ -1148,7 +1231,35 @@ BEGIN
     VALUES ('ip', decode(repeat('08', 32), 'hex'), 'login', 2, NOW() - INTERVAL '2 hours', 3, NOW() - INTERVAL '2 hours'),
         ('ip', decode(repeat('09', 32), 'hex'), 'login', 2, NOW() - INTERVAL '25 hours', 3, NOW() - INTERVAL '25 hours');
 
-    PERFORM cleanup_expired_tokens();
+    -- Sign-ins that nobody finished, each with one that can still go on.
+    FOR started IN SELECT NOW() - INTERVAL '2 minutes' UNION ALL SELECT NOW() LOOP
+        INSERT INTO user_mfa_bootstrap_sessions (user_id, session_hash, created_at, expires_at)
+        VALUES (v_user_id, sha256(started::text::bytea), started, started + INTERVAL '1 minute');
+        INSERT INTO user_mfa_challenge_sessions (user_id, session_hash, created_at, expires_at)
+        VALUES (v_user_id, sha256(started::text::bytea), started, started + INTERVAL '1 minute');
+        INSERT INTO webauthn_exchanges (id_hash, purpose, origin, rp_id, sealed_state, created_at, expires_at)
+        VALUES (sha256(started::text::bytea), 'passkey_login', 'https://example.com', 'example.com',
+            decode(repeat('00', 40), 'hex'), started, started + INTERVAL '1 minute');
+        INSERT INTO opaque_exchanges (id_hash, purpose, sealed_state, created_at, expires_at)
+        VALUES (sha256(started::text::bytea), 'login', decode(repeat('00', 41), 'hex'), started, started + INTERVAL '1 minute');
+        INSERT INTO provider_exchanges (state_hash, browser_hash, provider, revision, purpose, subject_tag, created_at, expires_at)
+        VALUES (sha256(started::text::bytea), sha256('browser'), 'google', uuidv4(), 'login', sha256('subject'),
+            started, started + INTERVAL '1 minute');
+    END LOOP;
+
+    -- Signups from long ago. Only the one that nobody confirmed and that has no link goes.
+    INSERT INTO users (email, opaque_registration_record, status, email_verified_at, created_at)
+    SELECT kind || '-' || suffix || '@signup.invalid', decode('00', 'hex'), status::user_status, verified, NOW() - INTERVAL '31 days'
+    FROM (VALUES ('abandoned', 'pending_verification', NULL::timestamptz), ('linked', 'pending_verification', NULL),
+        ('verified', 'pending_verification', NOW()), ('confirmed', 'active', NULL)) AS signup (kind, status, verified);
+    INSERT INTO email_verification_tokens (user_id, token_hash, expires_at)
+    SELECT id, sha256('linked'), NOW() + INTERVAL '1 hour' FROM users WHERE email = 'linked-' || suffix || '@signup.invalid';
+
+    IF current_setting('permesi_verify.inside', true) = 'on' THEN
+        PERFORM pg_temp.cleanup_expired_tokens();
+    ELSE
+        PERFORM cleanup_expired_tokens();
+    END IF;
 
     PERFORM 1
     FROM user_sessions
@@ -1211,6 +1322,27 @@ BEGIN
         <> ARRAY[decode(repeat('08', 32), 'hex')] THEN
         RAISE EXCEPTION 'expected a block to be remembered for one day by cleanup_expired_tokens';
     END IF;
+
+    FOR place, kept IN
+        SELECT 'user_mfa_bootstrap_sessions', array_agg(created_at) FROM user_mfa_bootstrap_sessions WHERE user_id = v_user_id
+        UNION ALL SELECT 'user_mfa_challenge_sessions', array_agg(created_at) FROM user_mfa_challenge_sessions WHERE user_id = v_user_id
+        UNION ALL SELECT 'webauthn_exchanges', array_agg(created_at) FROM webauthn_exchanges
+            WHERE id_hash IN (sha256((NOW() - INTERVAL '2 minutes')::text::bytea), sha256(NOW()::text::bytea))
+        UNION ALL SELECT 'opaque_exchanges', array_agg(created_at) FROM opaque_exchanges
+            WHERE id_hash IN (sha256((NOW() - INTERVAL '2 minutes')::text::bytea), sha256(NOW()::text::bytea))
+        UNION ALL SELECT 'provider_exchanges', array_agg(created_at) FROM provider_exchanges WHERE browser_hash = sha256('browser')
+    LOOP
+        IF kept IS DISTINCT FROM ARRAY[NOW()] THEN
+            RAISE EXCEPTION 'expected cleanup_expired_tokens to delete exactly the expired row of %', place;
+        END IF;
+    END LOOP;
+
+    IF (SELECT array_agg(split_part(email, '-', 1) ORDER BY email) FROM users WHERE email LIKE '%-' || suffix || '@signup.invalid')
+        IS DISTINCT FROM ARRAY['confirmed', 'linked', 'verified'] THEN
+        RAISE EXCEPTION 'expected cleanup_expired_tokens to delete exactly the signup that nobody confirmed';
+    END IF;
+
+    PERFORM set_config('search_path', 'public, pg_temp', true);
 
     -- Cascade deletions: ensure deleting a user removes their operator record.
     DELETE FROM users WHERE id = v_op_id;
@@ -1476,6 +1608,105 @@ BEGIN
                 clock_timestamp()+interval '5 minutes', ARRAY['openid'], authorization_revision
                 FROM users WHERE id = account;
     END LOOP;
+END $$;
+
+-- A code says when its session was proved, never anything else, and a demand needs that in time. A
+-- session without a proof serves only requests that demand none.
+DO $$
+DECLARE
+    account UUID;
+    app UUID;
+    audience_name TEXT;
+    profile_scope UUID;
+    client UUID;
+    consent UUID;
+    proof CONSTANT TIMESTAMPTZ := now() - INTERVAL '10 minutes';
+    demand TIMESTAMPTZ;
+    session TIMESTAMPTZ;
+    claimed TIMESTAMPTZ;
+    fits BOOLEAN;
+    stored BOOLEAN;
+    pending UUID;
+    violated TEXT;
+BEGIN
+    INSERT INTO users (email, opaque_registration_record, status)
+        VALUES ('proof-'||uuidv4()::text||'@test.invalid', decode('01','hex'), 'active')
+        RETURNING id INTO account;
+    INSERT INTO applications (name, access, issuer, created_by)
+        VALUES ('Proof check', 'everyone', 'https://issuer.test', account)
+        RETURNING id, audience INTO app, audience_name;
+    SELECT id INTO STRICT profile_scope FROM oauth_scopes WHERE name='profile' AND application_id=app;
+    INSERT INTO oauth_clients (application_id, client_id, name, client_type)
+        VALUES (app, uuidv4(), 'Proof check', 'public') RETURNING id INTO client;
+    INSERT INTO oauth_client_redirect_uris (client_id, redirect_uri) VALUES (client, 'https://client.test/callback');
+    INSERT INTO oauth_client_scopes (client_id, application_id, scope_id) VALUES (client, app, profile_scope);
+    INSERT INTO oauth_grants (user_id, client_id, application_id, audience)
+        VALUES (account, client, app, audience_name) RETURNING id INTO consent;
+    INSERT INTO oauth_grant_scopes (grant_id, client_id, application_id, scope_id)
+        VALUES (consent, client, app, profile_scope);
+    FOR demand, session, claimed, fits IN VALUES
+        (NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, true),
+        (NULL, proof, NULL, true), (NULL, proof, proof, true), (NULL, proof, now(), false), (NULL, NULL, now(), false),
+        (proof, proof, proof, true), (proof - INTERVAL '1 second', proof, proof, true),
+        (proof, proof, NULL, false), (proof, NULL, NULL, false), (proof, NULL, now(), false),
+        (proof + INTERVAL '1 second', proof, proof, false), (now(), proof, now(), false)
+    LOOP
+        INSERT INTO user_sessions (user_id, session_hash, proved_at, expires_at)
+            VALUES (account, sha256(uuid_send(uuidv4())), session, now()+interval '1 hour')
+            RETURNING id INTO pending;
+        INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+            code_challenge, prompt, issuer, audience, browser_hash, expires_at, min_proved_at, user_id, session_hash)
+            SELECT client, app, 'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'], repeat('A',43),
+                'default', 'https://issuer.test', audience_name, sha256('test browser'), now()+interval '5 minutes',
+                demand, account, session_hash FROM user_sessions WHERE id = pending
+            RETURNING id INTO pending;
+        stored := true;
+        BEGIN
+            INSERT INTO oauth_authorization_codes (code_hash, request_id, grant_id, client_id, application_id, audience,
+                user_id, redirect_uri, scope_ids, scope_names, code_challenge, issuer, auth_time, expires_at, proved_at)
+                VALUES (sha256(uuid_send(pending)), pending, consent, client, app, audience_name, account,
+                    'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'], repeat('A',43),
+                    'https://issuer.test', now(), statement_timestamp()+interval '2 minutes', claimed);
+        EXCEPTION WHEN check_violation THEN
+            GET STACKED DIAGNOSTICS violated = CONSTRAINT_NAME;
+            IF violated <> 'oauth_code_proved_at' THEN RAISE; END IF;
+            stored := false;
+        END;
+        IF stored <> fits THEN
+            RAISE EXCEPTION 'demand %, session proved %, code says %: stored %', demand, session, claimed, stored;
+        END IF;
+    END LOOP;
+
+    -- Nobody lowers a demand or sets one in the future, and only the count of misses may change.
+    INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+        code_challenge, prompt, issuer, audience, browser_hash, expires_at, min_proved_at)
+        VALUES (client, app, 'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'], repeat('A',43),
+            'default', 'https://issuer.test', audience_name, sha256('test browser'), now()+interval '5 minutes', proof)
+        RETURNING id INTO pending;
+    UPDATE oauth_authorization_requests SET unmet_session_hash=sha256('session'), unmet_count=1 WHERE id=pending;
+    FOREACH demand IN ARRAY ARRAY[NULL, proof - INTERVAL '1 second'] LOOP
+        BEGIN
+            UPDATE oauth_authorization_requests SET min_proved_at=demand, unmet_session_hash=NULL, unmet_count=0
+                WHERE id=pending;
+            RAISE EXCEPTION 'the demand of a request could change to %', demand;
+        EXCEPTION WHEN check_violation THEN NULL;
+        END;
+    END LOOP;
+    BEGIN
+        INSERT INTO oauth_authorization_requests (client_id, application_id, redirect_uri, scope_ids, scope_names,
+            code_challenge, prompt, issuer, audience, browser_hash, expires_at, min_proved_at)
+            VALUES (client, app, 'https://client.test/callback', ARRAY[profile_scope], ARRAY['profile'], repeat('A',43),
+                'default', 'https://issuer.test', audience_name, sha256('test browser'), now()+interval '5 minutes',
+                clock_timestamp()+interval '1 minute');
+        RAISE EXCEPTION 'a demand in the future was stored';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
+    BEGIN
+        INSERT INTO user_sessions (user_id, session_hash, proved_at, expires_at)
+            VALUES (account, sha256('late'), now()+interval '1 second', now()+interval '1 hour');
+        RAISE EXCEPTION 'a proof after the sign-in was stored';
+    EXCEPTION WHEN check_violation THEN NULL;
+    END;
 END $$;
 
 -- Each client has one way to authenticate, which follows from its kind when nobody names it. Only a

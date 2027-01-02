@@ -8,16 +8,20 @@
 -- For a further instance use its database and owner, <instance>_permesi and
 -- openbao_<instance>_permesi. Only that instance's runtime role gets access.
 --
--- It accepts the schema of 0.7.6 and refuses anything else before it changes something. A database
--- of 0.6 cannot be upgraded: 0.7.0 starts with a new, empty one. Schema and revision are committed
--- together, after the result was checked; a failure leaves the old schema in place. Running it
--- again, or twice at once, is safe.
+-- It accepts the schema of every release since 0.7.0, also when releases are skipped, and refuses
+-- anything else before it changes something. A database of 0.6 cannot be upgraded: 0.7.0 starts with
+-- a new, empty one. Schema and revision are committed together, after the result was checked; a
+-- failure leaves the old schema in place. Running it again, or twice at once, is safe.
+--
+-- A step that was released is never changed afterwards, only followed by a new one: databases that
+-- took it and databases that skip it have to end up the same.
 
 \set ON_ERROR_STOP on
 \set ECHO none
 SET search_path = public, pg_temp;
 SET client_min_messages = warning;
 \ir act_as_owner.sql
+\ir required_tables.sql
 
 BEGIN;
 -- Something else that still uses the tables must not keep this waiting for ever.
@@ -27,16 +31,22 @@ SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtext('permesi-schema-boot
 DO $$
 DECLARE
     -- The revision that 02_permesi.sql in this directory brings.
-    target CONSTANT INTEGER := 10;
+    target CONSTANT INTEGER := 11;
+    -- The oldest revision it upgrades, that of 0.7.0. The tests try every release since then. If it
+    -- is ever raised, the older ones of 0.7 need a message that names the release to go through.
+    oldest CONSTANT INTEGER := 3;
     found INTEGER;
+    missing TEXT;
+    reserved TEXT;
     prefix TEXT := COALESCE(pg_catalog.substring(pg_catalog.current_database(),'^([a-z][a-z0-9]{0,15}_)permesi$'),'');
     runtime TEXT := prefix||'permesi_runtime';
 BEGIN
-    IF to_regclass('public.users') IS NULL OR to_regclass('public.oauth_clients') IS NULL THEN
+    IF to_regclass('public.users') IS NULL AND to_regclass('public.oauth_clients') IS NULL THEN
         RAISE EXCEPTION 'This is not a Permesi database: create a new one with 00_init.sql';
     END IF;
     IF NOT EXISTS (SELECT FROM pg_catalog.pg_class
-        WHERE oid = to_regclass('public.users') AND pg_catalog.pg_get_userbyid(relowner) = current_user) THEN
+        WHERE oid = COALESCE(to_regclass('public.users'), to_regclass('public.oauth_clients'))
+            AND pg_catalog.pg_get_userbyid(relowner) = current_user) THEN
         RAISE EXCEPTION 'Run the upgrade as the role that owns the Permesi tables';
     END IF;
     -- A restored copy may have another owner or name. Its name decides who gets access below, so
@@ -62,11 +72,31 @@ BEGIN
     IF to_regclass('public.schema_revisions') IS NOT NULL THEN
         SELECT max(revision) INTO found FROM schema_revisions;
     END IF;
-    IF COALESCE(found, 0) < 3 THEN
+    IF found IS NULL AND to_regclass('public.application_users') IS NOT NULL THEN
+        RAISE EXCEPTION 'The schema of this database is unknown: it has the tables of Permesi but no revision';
+    END IF;
+    IF COALESCE(found, 0) < oldest THEN
         RAISE EXCEPTION 'This database belongs to Permesi 0.6 or older: 0.7.0 starts with a new, empty database';
     END IF;
-    IF found NOT IN (9, target) THEN
-        RAISE EXCEPTION 'Schema revision % cannot be upgraded to %: use the release that follows it first', found, target;
+    IF found > target THEN
+        RAISE EXCEPTION 'Schema revision % is newer than this script, which brings %: use the SQL of the release that made it', found, target;
+    END IF;
+    SELECT string_agg(name, ', ' ORDER BY name) INTO missing
+        FROM string_to_table(current_setting('permesi_bootstrap.tables'), ';') AS line,
+            string_to_table(split_part(line, ': ', 2), ' ') AS name
+        WHERE split_part(line, ':', 1)::INTEGER <= found
+            AND NOT EXISTS (SELECT FROM pg_catalog.pg_class WHERE oid = to_regclass('public.'||name) AND relkind IN ('r', 'p'));
+    IF missing IS NOT NULL THEN
+        RAISE EXCEPTION 'Tables that belong to revision % are missing: %. Restore them from a backup, nothing was changed', found, missing;
+    END IF;
+    -- From revision 9 on this beginning means a server that an operator added, with more columns than
+    -- a row that somebody wrote by hand before can have. Permesi never used such a row.
+    IF found < 9 THEN
+        SELECT string_agg(provider, ', ' ORDER BY provider) INTO reserved FROM identity_providers
+            WHERE starts_with(provider, 'oidc_');
+        IF reserved IS NOT NULL THEN
+            RAISE EXCEPTION 'The rows % of identity_providers use the reserved beginning oidc_: give them another ID as docs/upgrade-by-version.md describes, nothing was changed', reserved;
+        END IF;
     END IF;
 END $$;
 \ir 02_permesi.sql

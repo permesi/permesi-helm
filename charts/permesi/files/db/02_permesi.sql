@@ -29,15 +29,15 @@ BEGIN
 END $$;
 
 -- Which schema a database has. The first schema change after a release raises the revision here,
--- in upgrade_permesi.sql and in the service (SCHEMA_REVISION). 0.7.0 is revision 3, 0.7.1 is 4,
--- 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, the version after it is 10.
+-- in 00_init.sql, in upgrade_permesi.sql and in the service (SCHEMA_REVISION).
+-- 0.7.0 is revision 3, 0.7.1 is 4, 0.7.2 is 5, 0.7.3 is 6, 0.7.4 is 7, 0.7.5 is 8, 0.7.6 is 9, 0.7.7 is 10, the version after it is 11.
 CREATE TABLE IF NOT EXISTS schema_revisions (
     revision INTEGER PRIMARY KEY CHECK (revision > 0),
     applied_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp()
 );
 DO $$
 BEGIN
-    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 10) THEN
+    IF EXISTS (SELECT FROM schema_revisions WHERE revision > 11) THEN
         RAISE EXCEPTION 'The database schema is newer than this file: use the SQL of the installed release';
     END IF;
 END $$;
@@ -633,6 +633,8 @@ CREATE TABLE IF NOT EXISTS oauth_clients (
     name TEXT NOT NULL CHECK (char_length(name) BETWEEN 1 AND 255)
         CHECK (name = TRIM(name) AND name !~ '[[:cntrl:]]'),
     client_type TEXT NOT NULL CHECK (client_type IN ('public', 'confidential')),
+    -- The only way this client may authenticate.
+    auth_method TEXT NOT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     disabled_at TIMESTAMPTZ,
@@ -650,6 +652,35 @@ CREATE UNIQUE INDEX IF NOT EXISTS oauth_clients_application_name_active_idx
 CREATE INDEX IF NOT EXISTS oauth_clients_application_idx ON oauth_clients (application_id);
 CREATE INDEX IF NOT EXISTS oauth_clients_application_created_idx
     ON oauth_clients (application_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
+
+-- Clients from before this column keep what they use. Changing the type to itself fills the column
+-- without an UPDATE, whose trigger would give every client a new updated_at.
+ALTER TABLE oauth_clients ADD COLUMN IF NOT EXISTS auth_method TEXT;
+DO $$
+BEGIN
+    IF EXISTS (SELECT FROM oauth_clients WHERE auth_method IS NULL) THEN
+        ALTER TABLE oauth_clients ALTER COLUMN auth_method TYPE TEXT USING COALESCE(auth_method,
+            CASE client_type WHEN 'public' THEN 'none' ELSE 'client_secret_basic' END);
+    END IF;
+END $$;
+ALTER TABLE oauth_clients ALTER COLUMN auth_method SET NOT NULL;
+ALTER TABLE oauth_clients DROP CONSTRAINT IF EXISTS oauth_clients_auth_method_check;
+ALTER TABLE oauth_clients ADD CONSTRAINT oauth_clients_auth_method_check CHECK (
+    auth_method IN ('none', 'client_secret_basic') AND (auth_method = 'none') = (client_type = 'public'));
+
+-- Permesi up to 0.7.7 does not know the column and still has to be able to add clients after a rollback.
+CREATE OR REPLACE FUNCTION fill_oauth_client_auth_method() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NEW.auth_method IS NULL THEN
+        NEW.auth_method := CASE NEW.client_type WHEN 'public' THEN 'none' ELSE 'client_secret_basic' END;
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS fill_oauth_client_auth_method ON oauth_clients;
+CREATE TRIGGER fill_oauth_client_auth_method BEFORE INSERT ON oauth_clients
+    FOR EACH ROW EXECUTE FUNCTION fill_oauth_client_auth_method();
 
 -- Confidential credentials contain high-entropy material; only salted Argon2id PHC
 -- hashes persist. Client row locks serialize creation, overlap rotation and revocation.
@@ -699,6 +730,24 @@ $$;
 DROP TRIGGER IF EXISTS initialize_oauth_client_secret ON oauth_client_secrets;
 CREATE TRIGGER initialize_oauth_client_secret BEFORE INSERT ON oauth_client_secrets
     FOR EACH ROW EXECUTE FUNCTION initialize_oauth_client_secret();
+
+-- Only a client that authenticates with a secret may have one. The lock waits for a change of the
+-- method that is not committed yet. An older version adds secrets without looking at the method.
+CREATE OR REPLACE FUNCTION require_secret_method_of_oauth_client() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    registered TEXT;
+BEGIN
+    SELECT auth_method INTO registered FROM oauth_clients WHERE id=NEW.client_id FOR SHARE;
+    IF registered IS DISTINCT FROM 'client_secret_basic' THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'The client does not authenticate with a secret';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS require_secret_method_of_oauth_client ON oauth_client_secrets;
+CREATE TRIGGER require_secret_method_of_oauth_client BEFORE INSERT ON oauth_client_secrets
+    FOR EACH ROW EXECUTE FUNCTION require_secret_method_of_oauth_client();
 
 CREATE INDEX IF NOT EXISTS oauth_client_secrets_active_idx
     ON oauth_client_secrets (client_id) WHERE revoked_at IS NULL;
@@ -1279,6 +1328,220 @@ AS $$
     );
 $$;
 
+-- Machines are programs of an application that get tokens for themselves and never for a person. They
+-- have tables of their own: whatever looks for people, clients or consents can't find one.
+-- oauth_scopes needs this key so that a machine can only get permissions of the application.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT FROM pg_constraint WHERE conrelid = 'oauth_scopes'::regclass
+        AND conname = 'oauth_scopes_kind_key') THEN
+        ALTER TABLE oauth_scopes ADD CONSTRAINT oauth_scopes_kind_key UNIQUE (id, application_id, kind);
+    END IF;
+END $$;
+
+CREATE TABLE IF NOT EXISTS application_machines (
+    -- Also the client_id. The row of a deleted machine stays, so nobody gets its ID again.
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    application_id UUID NOT NULL REFERENCES applications(id) ON DELETE CASCADE,
+    -- The service allows 255 characters. This counts bytes and has only ASCII in the pattern, so
+    -- that it also works in a database that is not UTF-8.
+    name TEXT NOT NULL CHECK (octet_length(name) BETWEEN 1 AND 1020 AND name = btrim(name)
+        AND name !~ '[\x01-\x1f\x7f]'),
+    auth_method TEXT NOT NULL DEFAULT 'client_secret_basic' CHECK (auth_method = 'client_secret_basic'),
+    created_by UUID REFERENCES users(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    disabled_at TIMESTAMPTZ,
+    deleted_at TIMESTAMPTZ,
+    UNIQUE (id, application_id),
+    CHECK (deleted_at IS NULL OR disabled_at IS NOT NULL)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS application_machines_name_idx
+    ON application_machines (application_id, name) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS application_machines_page_idx
+    ON application_machines (application_id, created_at DESC, id DESC) WHERE deleted_at IS NULL;
+CREATE INDEX IF NOT EXISTS application_machines_created_by_idx ON application_machines (created_by);
+
+CREATE OR REPLACE FUNCTION protect_application_machine() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    -- Deleting the account of whoever created it only forgets who that was.
+    IF (NEW.id, NEW.application_id, NEW.auth_method, NEW.created_at)
+            IS DISTINCT FROM (OLD.id, OLD.application_id, OLD.auth_method, OLD.created_at)
+        OR (NEW.created_by IS NOT NULL AND NEW.created_by IS DISTINCT FROM OLD.created_by)
+        OR (OLD.deleted_at IS NOT NULL
+            AND (NEW.deleted_at, NEW.disabled_at) IS DISTINCT FROM (OLD.deleted_at, OLD.disabled_at)) THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Invalid change of a machine';
+    END IF;
+    NEW.updated_at := clock_timestamp();
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS protect_application_machine ON application_machines;
+CREATE TRIGGER protect_application_machine BEFORE UPDATE ON application_machines
+    FOR EACH ROW EXECUTE FUNCTION protect_application_machine();
+
+-- What a machine may ask for. The fixed kind keeps out openid, offline_access and everything else
+-- that is about a person.
+CREATE TABLE IF NOT EXISTS application_machine_scopes (
+    machine_id UUID NOT NULL,
+    application_id UUID NOT NULL,
+    scope_id UUID NOT NULL,
+    scope_kind TEXT NOT NULL DEFAULT 'application' CHECK (scope_kind = 'application'),
+    PRIMARY KEY (machine_id, scope_id),
+    FOREIGN KEY (machine_id, application_id) REFERENCES application_machines(id, application_id) ON DELETE CASCADE,
+    FOREIGN KEY (scope_id, application_id, scope_kind)
+        REFERENCES oauth_scopes(id, application_id, kind) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS application_machine_scopes_scope_idx ON application_machine_scopes (scope_id);
+
+-- Issuing a token locks these rows, which needs the privilege to update one column.
+CREATE OR REPLACE FUNCTION forbid_application_machine_scope_rewrite() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF NEW IS DISTINCT FROM OLD THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'A permission of a machine is added or removed, not changed';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS forbid_application_machine_scope_rewrite ON application_machine_scopes;
+CREATE TRIGGER forbid_application_machine_scope_rewrite BEFORE UPDATE ON application_machine_scopes
+    FOR EACH ROW EXECUTE FUNCTION forbid_application_machine_scope_rewrite();
+
+-- The service makes every secret itself from 256 random bits, so nobody can guess one from its
+-- SHA-256. A slow hash as in oauth_client_secrets would only cost time.
+CREATE TABLE IF NOT EXISTS application_machine_secrets (
+    id UUID PRIMARY KEY DEFAULT uuidv4(),
+    machine_id UUID NOT NULL REFERENCES application_machines(id) ON DELETE CASCADE,
+    secret_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(secret_hash) = 32),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    -- When an old secret stops working after a new one was made. The current one has no end.
+    expires_at TIMESTAMPTZ,
+    revoked_at TIMESTAMPTZ,
+    UNIQUE (id, machine_id)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS application_machine_secrets_current_idx
+    ON application_machine_secrets (machine_id) WHERE revoked_at IS NULL AND expires_at IS NULL;
+CREATE INDEX IF NOT EXISTS application_machine_secrets_machine_idx ON application_machine_secrets (machine_id);
+
+CREATE OR REPLACE FUNCTION initialize_application_machine_secret() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+DECLARE
+    method TEXT;
+BEGIN
+    IF NEW.revoked_at IS NOT NULL OR NEW.expires_at IS NOT NULL THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'A new secret has no end';
+    END IF;
+    -- Two at the same time have to see each other. It also waits for a change of the method.
+    SELECT auth_method INTO method FROM application_machines
+        WHERE id = NEW.machine_id AND disabled_at IS NULL FOR UPDATE;
+    IF method IS DISTINCT FROM 'client_secret_basic' THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'The machine is stopped or does not authenticate with a secret';
+    END IF;
+    IF (SELECT count(*) FROM application_machine_secrets WHERE machine_id = NEW.machine_id
+        AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > clock_timestamp())) > 1 THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'The machine already has two valid secrets';
+    END IF;
+    NEW.created_at := clock_timestamp();
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS initialize_application_machine_secret ON application_machine_secrets;
+CREATE TRIGGER initialize_application_machine_secret BEFORE INSERT ON application_machine_secrets
+    FOR EACH ROW EXECUTE FUNCTION initialize_application_machine_secret();
+
+-- An end can come earlier but not later, and never goes away.
+CREATE OR REPLACE FUNCTION protect_application_machine_secret() RETURNS TRIGGER
+LANGUAGE plpgsql SET search_path = public, pg_temp AS $$
+BEGIN
+    IF (NEW.id, NEW.machine_id, NEW.secret_hash, NEW.created_at)
+            IS DISTINCT FROM (OLD.id, OLD.machine_id, OLD.secret_hash, OLD.created_at)
+        OR (OLD.revoked_at IS NOT NULL AND NEW.revoked_at IS DISTINCT FROM OLD.revoked_at)
+        OR (OLD.expires_at IS NOT NULL AND (NEW.expires_at IS NULL OR NEW.expires_at > OLD.expires_at))
+        OR (OLD.expires_at IS NULL AND NEW.expires_at > clock_timestamp() + INTERVAL '7 days') THEN
+        RAISE EXCEPTION USING ERRCODE = '23514', MESSAGE = 'Invalid change of a machine secret';
+    END IF;
+    RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS protect_application_machine_secret ON application_machine_secrets;
+CREATE TRIGGER protect_application_machine_secret BEFORE UPDATE ON application_machine_secrets
+    FOR EACH ROW EXECUTE FUNCTION protect_application_machine_secret();
+
+-- Issued tokens, only as hashes. oauth_token_issuances needs a person and a consent.
+CREATE TABLE IF NOT EXISTS application_machine_tokens (
+    access_jti UUID PRIMARY KEY,
+    token_hash BYTEA NOT NULL UNIQUE CHECK (octet_length(token_hash) = 32),
+    machine_id UUID NOT NULL,
+    application_id UUID NOT NULL,
+    secret_id UUID NOT NULL,
+    issuer TEXT NOT NULL,
+    audience TEXT COLLATE "C" NOT NULL,
+    scope_names TEXT[] NOT NULL CHECK (oauth_scope_names_valid(scope_names)),
+    issued_at TIMESTAMPTZ NOT NULL,
+    expires_at TIMESTAMPTZ NOT NULL,
+    CHECK (expires_at > issued_at AND expires_at <= issued_at + INTERVAL '1 hour'),
+    FOREIGN KEY (machine_id, application_id) REFERENCES application_machines(id, application_id) ON DELETE CASCADE,
+    FOREIGN KEY (secret_id, machine_id) REFERENCES application_machine_secrets(id, machine_id) ON DELETE CASCADE,
+    FOREIGN KEY (application_id, audience) REFERENCES applications(id, audience) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS application_machine_tokens_expires_idx ON application_machine_tokens (expires_at);
+CREATE INDEX IF NOT EXISTS application_machine_tokens_secret_idx ON application_machine_tokens (secret_id);
+
+-- From where each secret was used. Written after a token was issued and never in its way.
+CREATE TABLE IF NOT EXISTS application_machine_use (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    machine_id UUID NOT NULL,
+    secret_id UUID NOT NULL,
+    -- An IPv4 address or an IPv6 /64, empty when the address is not known.
+    network CIDR CHECK (masklen(network) = CASE family(network) WHEN 4 THEN 32 ELSE 64 END),
+    first_seen TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    last_seen TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    times BIGINT NOT NULL DEFAULT 1 CHECK (times > 0),
+    UNIQUE NULLS NOT DISTINCT (secret_id, network),
+    FOREIGN KEY (secret_id, machine_id) REFERENCES application_machine_secrets(id, machine_id) ON DELETE CASCADE
+);
+CREATE INDEX IF NOT EXISTS application_machine_use_machine_idx ON application_machine_use (machine_id, last_seen DESC);
+
+-- Keeps the 50 networks of a machine that were seen last.
+CREATE OR REPLACE FUNCTION record_application_machine_use(machine UUID, secret UUID, seen CIDR) RETURNS VOID
+LANGUAGE plpgsql SECURITY DEFINER SET search_path = public, pg_temp AS $$
+BEGIN
+    INSERT INTO application_machine_use (machine_id, secret_id, network) VALUES (machine, secret, seen)
+        ON CONFLICT (secret_id, network) DO UPDATE
+            SET last_seen = clock_timestamp(), times = application_machine_use.times + 1;
+    -- A row that another request holds was used just now.
+    DELETE FROM application_machine_use WHERE id IN (
+        SELECT id FROM application_machine_use WHERE id = ANY (ARRAY(
+            SELECT id FROM application_machine_use WHERE machine_id = machine
+                ORDER BY last_seen DESC OFFSET 50)) FOR UPDATE SKIP LOCKED);
+END;
+$$;
+
+-- Whether a token of a machine still counts. A secret that was ended takes its tokens along; one whose
+-- time ran out does not, because the program has the next secret by then.
+CREATE OR REPLACE FUNCTION application_machine_token_live(jti UUID)
+RETURNS BOOLEAN
+LANGUAGE sql STABLE
+SET search_path = public, pg_temp
+AS $$
+    SELECT EXISTS (
+        SELECT 1 FROM application_machine_tokens t
+        JOIN application_machines m ON m.id = t.machine_id AND m.application_id = t.application_id
+            AND m.disabled_at IS NULL AND m.deleted_at IS NULL
+        JOIN applications a ON a.id = t.application_id AND a.audience = t.audience
+            AND a.disabled_at IS NULL AND a.deleted_at IS NULL
+        JOIN application_machine_secrets s ON s.id = t.secret_id AND s.revoked_at IS NULL
+        WHERE t.access_jti = jti
+            AND t.issued_at <= clock_timestamp() AND t.expires_at > clock_timestamp()
+            AND NOT EXISTS (SELECT 1 FROM unnest(t.scope_names) AS held(name)
+                WHERE NOT EXISTS (SELECT 1 FROM application_machine_scopes ms
+                    JOIN oauth_scopes o ON o.id = ms.scope_id
+                    WHERE ms.machine_id = t.machine_id AND o.name = held.name))
+    );
+$$;
+
 CREATE OR REPLACE FUNCTION update_updated_at_column()
 RETURNS TRIGGER AS $$
 BEGIN
@@ -1810,7 +2073,7 @@ ALTER TABLE auth_rate_limits ADD CONSTRAINT auth_rate_limits_action_check CHECK 
     'signup','login','reauthenticate','passkey_login','provider_login','webauthn_enrollment','mfa_verification',
     'verify_email','resend_verification','mfa_recovery','authorize','token_exchange','token_revocation',
     'introspection','introspection_proof','userinfo','jwks_refresh','client_credentials_management',
-    'client_credentials_revocation','avatar_upload','provider_check'
+    'client_credentials_revocation','avatar_upload','provider_check','machine_token','machine_token_client'
 ));
 
 CREATE INDEX IF NOT EXISTS auth_rate_limits_expires_at_idx ON auth_rate_limits (expires_at);
@@ -1956,6 +2219,10 @@ BEGIN
     DELETE FROM oauth_authorization_requests WHERE expires_at < NOW() - INTERVAL '7 days'
         OR (completed_at IS NULL AND expires_at < NOW() - INTERVAL '1 day');
     DELETE FROM oauth_client_secrets WHERE LEAST(revoked_at,expires_at) < NOW() - INTERVAL '90 days';
+    -- A machine gets a new token every few minutes, so its receipts go much sooner than those of people.
+    DELETE FROM application_machine_tokens WHERE expires_at < NOW() - INTERVAL '1 day';
+    DELETE FROM application_machine_use WHERE last_seen < NOW() - INTERVAL '30 days';
+    DELETE FROM application_machine_secrets WHERE LEAST(revoked_at,expires_at) < NOW() - INTERVAL '90 days';
     DELETE FROM username_reservations WHERE reserved_until < NOW();
     DELETE FROM user_deletion_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
     DELETE FROM user_profile_audit_log WHERE created_at < NOW() - INTERVAL '1 year';
@@ -2899,13 +3166,16 @@ BEGIN
             network_blocks,network_limit_requests,network_limits,network_bans,network_limit_events,
             user_public_keys,public_key_audit_log,
             identity_providers,identity_provider_audit_log,user_identities,provider_exchanges,
-            user_origins,entry_rules,entry_rule_audit_log,spent_admissions TO permesi_runtime;
+            user_origins,entry_rules,entry_rule_audit_log,spent_admissions,
+            application_machines,application_machine_scopes,application_machine_secrets,application_machine_tokens
+            TO permesi_runtime;
         GRANT DELETE ON TABLE users,user_sessions,platform_operator_enable_requests,
             oauth_client_redirect_uris,oauth_client_scopes,
             oauth_scopes,auth_rate_limits,opaque_exchanges,webauthn_exchanges,
             user_mfa_bootstrap_sessions,user_mfa_challenge_sessions,totp_credentials,security_keys,passkeys,
             username_reservations,user_avatars,avatar_storage_deletions,network_limits,network_bans,
-            user_public_keys,application_users,identity_providers,user_identities,provider_exchanges,entry_rules,spent_admissions TO permesi_runtime;
+            user_public_keys,application_users,identity_providers,user_identities,provider_exchanges,entry_rules,spent_admissions,
+            application_machine_scopes TO permesi_runtime;
         GRANT UPDATE (client_id,client_secret,enabled,revision,updated_at,address,new_people,company_hours,
             name,domains,authorization_endpoint,token_endpoint,jwks_uri,userinfo_endpoint,client_auth,names_issuer,
             pairwise,discovered_at) ON TABLE identity_providers TO permesi_runtime;
@@ -2922,6 +3192,15 @@ BEGIN
         GRANT UPDATE (country,asn,times,blocked_at,blocked_until) ON TABLE network_blocks TO permesi_runtime;
         GRANT UPDATE (closed_at) ON TABLE network_limit_requests TO permesi_runtime;
         GRANT UPDATE (expires_at,revoked_at) ON TABLE oauth_client_secrets TO permesi_runtime;
+        GRANT UPDATE (name,disabled_at,deleted_at) ON TABLE application_machines TO permesi_runtime;
+        GRANT UPDATE (expires_at,revoked_at) ON TABLE application_machine_secrets TO permesi_runtime;
+        -- Only for SELECT FOR SHARE; a trigger refuses every change.
+        GRANT UPDATE (scope_id) ON TABLE application_machine_scopes TO permesi_runtime;
+        REVOKE ALL ON FUNCTION protect_application_machine(),forbid_application_machine_scope_rewrite(),
+            initialize_application_machine_secret(),protect_application_machine_secret(),
+            record_application_machine_use(UUID,UUID,CIDR),application_machine_token_live(UUID) FROM PUBLIC;
+        GRANT EXECUTE ON FUNCTION record_application_machine_use(UUID,UUID,CIDR) TO permesi_runtime;
+        GRANT EXECUTE ON FUNCTION application_machine_token_live(UUID) TO permesi_runtime;
         GRANT UPDATE (is_failure) ON TABLE admin_attempts TO permesi_runtime;
         -- SELECT FOR SHARE needs an UPDATE privilege; identities/history remain immutable.
         GRANT UPDATE (enabled,token_revision) ON TABLE platform_operators TO permesi_runtime;
@@ -2956,6 +3235,7 @@ BEGIN
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
             session_allowed(UUID),company_deadline(UUID),end_lost_entry(),end_lost_entry(UUID,BIGINT) FROM PUBLIC;
         REVOKE ALL ON FUNCTION protect_identity_provider(),limit_company_session(),refuse_company_password(),refuse_company_with_password() FROM PUBLIC;
+        REVOKE ALL ON FUNCTION fill_oauth_client_auth_method(),require_secret_method_of_oauth_client() FROM PUBLIC;
         GRANT EXECUTE ON FUNCTION application_access_allowed(UUID,UUID),application_permits(UUID,UUID),
             entry_rule_matches(UUID,UUID),instance_admits(UUID),entry_allowed(UUID),own_sign_in_allowed(UUID),
             session_allowed(UUID),company_deadline(UUID),end_lost_entry(),end_lost_entry(UUID,BIGINT) TO permesi_runtime;
@@ -2973,4 +3253,4 @@ $policy$, 'permesi_runtime', prefix||'permesi_runtime');
 END $$;
 
 -- Last, so that it is recorded only when everything above succeeded.
-INSERT INTO schema_revisions (revision) VALUES (10) ON CONFLICT DO NOTHING;
+INSERT INTO schema_revisions (revision) VALUES (11) ON CONFLICT DO NOTHING;

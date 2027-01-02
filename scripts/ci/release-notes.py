@@ -29,8 +29,9 @@ APP = "https://github.com/permesi/permesi"
 # Each service has a database of its own, whose schema records a revision.
 SCHEMAS = {"Permesi": "db/sql/02_permesi.sql", "Genesis": "db/sql/01_genesis.sql"}
 # What an upgrade of the two schemas already includes.
-UPGRADE = {*SCHEMAS.values(), "db/sql/README.md", "db/sql/act_as_owner.sql",
-           *(f"db/sql/{step}_{name.lower()}.sql" for step in ("upgrade", "verify") for name in SCHEMAS)}
+UPGRADE = {*SCHEMAS.values(), "db/sql/README.md", "db/sql/act_as_owner.sql", "db/sql/upgrade_steps.sql",
+           *(f"db/sql/{file}.sql" for name in map(str.lower, SCHEMAS)
+             for file in (f"upgrade_{name}", f"upgrade_{name}_body", f"try_upgrade_{name}", f"verify_{name}"))}
 MODULE = "openbao/contrib/opentofu"
 
 

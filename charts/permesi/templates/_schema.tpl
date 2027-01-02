@@ -26,12 +26,15 @@ if [ "${found:-0}" -eq "$target" ]; then
   exit 0
 fi
 echo "Upgrading the schema from revision $found to $target."
-until psql -X -w -f /sql/upgrade_permesi.sql 2>/tmp/said; do
+until psql -X -w -f /sql/upgrade_permesi.sql >/tmp/printed 2>/tmp/said; do
+  cat /tmp/printed
   cat /tmp/said >&2
-  # Any other reason is final. The old schema is still in place.
-  grep -q 'Permesi is still connected' /tmp/said || exit 1
+  # Any other reason is final. The old schema is still in place. The errors can contain names that
+  # other database logins choose, so only this whole line of the script itself counts.
+  grep -qxF 'permesi-upgrade: service-connected' /tmp/printed || exit 1
   sleep 5
 done
+cat /tmp/printed
 {{- end -}}
 
 {{- define "permesi.schemaSqlName" -}}
